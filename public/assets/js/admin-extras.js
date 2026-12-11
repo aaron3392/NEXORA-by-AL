@@ -513,7 +513,7 @@
       } else folder = '';
       sec.innerHTML = '<h3>Automatisches Backup</h3>' +
         '<p class="nx-ax-abk-st">' + (m ? 'Letztes Backup: <b>' + fmtDT(m.t) + '</b> (' + Math.max(1, Math.round(m.size / 1024)) + ' KB' + (m.file ? ', Datei ' + esc(m.file) : '') + ')' : 'Noch kein Backup vorhanden – das erste wird gleich angelegt.') +
-        '<br>Nächster Termin: <b>' + fmtDT(nextSlot(Date.now())) + '</b>' + (m && m.folderNote ? '<br><span class="nx-ax-abk-warn">' + esc(m.folderNote) + '</span>' : '') + '</p>' +
+        ' · Nächster Termin: <b>' + fmtDT(nextSlot(Date.now())) + '</b>' + (m && m.folderNote ? '<br><span class="nx-ax-abk-warn">' + esc(m.folderNote) + '</span>' : '') + '</p>' +
         '<div class="acts"><button type="button" class="btn ghost sm" data-abk="dl"' + (m ? '' : ' disabled') + '>Letztes Backup herunterladen</button>' +
         '<button type="button" class="btn ghost sm" data-abk="restore"' + (m ? '' : ' disabled') + '>Aus letztem Backup wiederherstellen</button></div>' + folder;
     }
