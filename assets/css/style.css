@@ -3048,21 +3048,21 @@ body.light { --mut: rgba(9,9,11,.72); }
 .nx-ax-clean .mut { font-size:.85rem; margin:0; flex:1 1 280px; }
 
 /* ===== Admin: ruhiges, einheitliches Layout (alle Ansichten) ===== */
-.admin-app .cnt { padding-top: 30px; padding-bottom: 56px; }
-.admin-app .cnt > h1, .admin-app .cnt > .top > h1 { font-size: 1.85rem; line-height: 1.15; letter-spacing: -.01em; margin: 0 0 24px; }
+.admin-app .cnt:not(.nx-ax-dash) { padding-top: 30px; padding-bottom: 56px; }
+.admin-app .cnt:not(.nx-ax-dash) > h1, .admin-app .cnt > .top > h1 { font-size: 1.85rem; line-height: 1.15; letter-spacing: -.01em; margin: 0 0 24px; }
 .admin-app .cnt > .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 0 0 24px; }
 .admin-app .cnt > .top > h1 { margin: 0; }
 .admin-app .cnt h3 { font-size: 1.05rem; font-weight: 650; margin: 0 0 14px; }
 .admin-app .cnt .card, .admin-app .cnt .formcard, .admin-app .cnt .panel { border-radius: 18px; padding: 22px 24px; }
 
 /* Kennzahlen */
-.admin-app .cnt .kp { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 0 0 24px; }
-.admin-app .cnt .kpi { display: flex; flex-direction: column; justify-content: center; gap: 4px; min-height: 92px; padding: 18px 20px; border-radius: 16px; margin: 0; }
-.admin-app .cnt .kpi b { font-size: 1.6rem; font-weight: 700; line-height: 1.1; order: 1; }
-.admin-app .cnt .kpi span { font-size: .8rem; opacity: .72; order: 2; }
+.admin-app .cnt:not(.nx-ax-dash) .kp { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 0 0 24px; }
+.admin-app .cnt:not(.nx-ax-dash) .kpi { display: flex; flex-direction: column; justify-content: center; gap: 4px; min-height: 92px; padding: 18px 20px; border-radius: 16px; margin: 0; }
+.admin-app .cnt:not(.nx-ax-dash) .kpi b { font-size: 1.6rem; font-weight: 700; line-height: 1.1; order: 1; }
+.admin-app .cnt:not(.nx-ax-dash) .kpi span { font-size: .8rem; opacity: .72; order: 2; }
 
-.admin-app .cnt .kp:has(> .kpi:nth-child(7)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.admin-app .cnt .kp:has(> .kpi:nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.admin-app .cnt:not(.nx-ax-dash) .kp:has(> .kpi:nth-child(7)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.admin-app .cnt:not(.nx-ax-dash) .kp:has(> .kpi:nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 /* Such- und Filterleisten */
 .admin-app .cnt .bar { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 16px; }
@@ -3089,10 +3089,6 @@ body.light { --mut: rgba(9,9,11,.72); }
 /* Abschnittstitel in Karten (Website-Einstellungen u. a.) */
 .admin-app .cnt .card > h2, .admin-app .cnt .formcard > h2, .admin-app .cnt .catalog-group-head h2 { font-size: 1.2rem; margin: 0 0 14px; }
 
-/* Dashboard */
-.admin-app .cnt .nx-ax-row { align-items: start; gap: 16px; }
-.admin-app .cnt .nx-ax-quick > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 64px; gap: 12px; align-content: start; }
-.admin-app .cnt .nx-ax-quick > div .btn { height: 100%; width: 100%; justify-content: center; }
 
 /* Seitenmenü: etwas mehr Luft */
 .admin-app .side { padding-top: 18px; }
@@ -3102,7 +3098,7 @@ body.light { --mut: rgba(9,9,11,.72); }
 
 @media (max-width: 900px) {
   .admin-app .cnt { padding-top: 22px; }
-  .admin-app .cnt .kp, .admin-app .cnt .kp:has(> .kpi:nth-child(7)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-app .cnt:not(.nx-ax-dash) .kp, .admin-app .cnt:not(.nx-ax-dash) .kp:has(> .kpi:nth-child(7)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-app .cnt .card, .admin-app .cnt .formcard, .admin-app .cnt .panel { padding: 18px; }
 }
 
@@ -3113,3 +3109,9 @@ body.light { --mut: rgba(9,9,11,.72); }
 .nx-ax-abk > p { font-size: .88rem; line-height: 1.45; }
 .nx-ax-abk > .acts, .nx-ax-manual > .acts { gap: 8px; }
 :has(> .nx-ax-manual) { gap: 12px; }
+
+/* Dashboard: Diagramme haben immer sichtbare Fläche, auch ohne Daten */
+.nx-ax-dash.cnt { grid-template-rows:auto auto auto minmax(250px,1fr) auto; }
+.nx-ax-dash .nx-ax-plot { min-height:150px; }
+.nx-ax-dash .nx-ax-empty { position:absolute; left:0; right:0; top:38%; margin:0; text-align:center; pointer-events:none; }
+.nx-ax-dash .nx-ax-chart { padding-bottom:18px; }
