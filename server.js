@@ -25,6 +25,10 @@ async function initDb() {
 }
 async function kvGet(k) { const r = await pool.query('select value, rev from kv where key=$1', [k]); return r.rows[0] || null; }
 async function kvPut(k, v) { const r = await pool.query('insert into kv(key,value,rev) values($1,$2,1) on conflict(key) do update set value=excluded.value, rev=kv.rev+1, updated_at=now() returning rev', [k, JSON.stringify(v)]); return Number(r.rows[0].rev); }
+/* Schreibzugriffe auf die Hauptdaten nacheinander ausführen (auch zwischen öffentlicher und Admin-App): verhindert verlorene Änderungen, wenn viele gleichzeitig speichern */
+let lockChain = Promise.resolve();
+async function withLock(fn) { const run = lockChain.then(() => withDbLock(fn), () => withDbLock(fn)); lockChain = run.catch(() => { }); return run; }
+async function withDbLock(fn) { const cl = await pool.connect(); try { await cl.query('select pg_advisory_lock(7351001)'); return await fn(); } finally { try { await cl.query('select pg_advisory_unlock(7351001)'); } catch (e) { } cl.release(); } }
 
 
 /* ---------- Passwörter: der Browser sendet nur einen Hash; auf dem Server wird dieser zusätzlich mit scrypt gesichert ("s1$salt$hash") ---------- */
@@ -240,7 +244,7 @@ async function restoreBackup(id) {
 let autoBusy = false, lastHk = 0;
 async function runAutomation() {
   if (autoBusy || !pool) return; autoBusy = true;
-  try { const row = await kvGet(DBKEY); if (!row) return; const db = clone(row.value); const r = automation.run(db); if (r.changed) { stampNew(row.value, db, Number(row.rev) + 1); await kvPut(DBKEY, db); console.log('Automatik:', r.made.join(', ') || 'Verträge aktualisiert'); } }
+  try { await withLock(async () => { const row = await kvGet(DBKEY); if (!row) return; const db = clone(row.value); const r = automation.run(db); if (r.changed) { stampNew(row.value, db, Number(row.rev) + 1); await kvPut(DBKEY, db); console.log('Automatik:', r.made.join(', ') || 'Verträge aktualisiert'); } }); }
   catch (e) { console.error('Automatik-Fehler:', e.message); } finally { autoBusy = false; }
 }
 function lazyHousekeeping() { if (Date.now() - lastHk > 10 * 60 * 1000) { lastHk = Date.now(); housekeeping(); } }
@@ -275,7 +279,7 @@ async function api(req, res, url) {
     return send(res, 200, { api: 'nexora', role: s.role, rev: Number(row.rev), needsSetup, db: await viewFor(s, row.value), kv: await kvFor(s) });
   }
   if (req.method === 'GET' && p === '/api/rev') { const row = await kvGet(DBKEY); return send(res, 200, { rev: row ? Number(row.rev) : 0, role: s.role }); }
-  if (req.method === 'PUT' && p === '/api/db') {
+  if (req.method === 'PUT' && p === '/api/db') return await withLock(async () => {
     const b = await readBody(req), C = b.db; if (!isObj(C)) return send(res, 400, { error: 'Daten fehlen' });
     const row = await kvGet(DBKEY);
     if (!row) { if (!isArr(C.customers)) return send(res, 400, { error: 'Ungültige Startdaten' }); return send(res, 200, { ok: true, rev: await kvPut(DBKEY, stripCustomerData(C)) }); }
@@ -298,7 +302,7 @@ async function api(req, res, url) {
     else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); if (me && cc && cc.pwHash && cc.pwHash !== s.ph) await pool.query('update sessions set ph=$1 where token=$2', [cc.pwHash, s.token]); }
     else out = stampNew(S, mergePublic(S, C, ip), Number(row.rev) + 1);
     return send(res, 200, { ok: true, rev: await kvPut(DBKEY, out) });
-  }
+  });
   let m = p.match(/^\/api\/kv\/([A-Za-z0-9_]+)$/);
   if (m && req.method === 'PUT') {
     const k = m[1], b = await readBody(req);
@@ -315,7 +319,7 @@ async function api(req, res, url) {
     const ok = !!(c && c.resetPending && c.status === 'aktiv' && c.resetCode && Number(c.resetExp || 0) > Date.now());
     return send(res, 200, ok ? { reset: true, id: c.id } : { reset: false });
   }
-  if (req.method === 'POST' && p === '/api/activate') {
+  if (req.method === 'POST' && p === '/api/activate') return await withLock(async () => {
     /* Kundenkonto aktivieren: Passwort festlegen nur mit dem vom Admin mitgeteilten Aktivierungscode */
     if (limited('act:' + ip, 15, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
     const b = await readBody(req, 1e4), row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
@@ -326,7 +330,7 @@ async function api(req, res, url) {
     if (!safeEq(c.resetCode, code)) { c.resetFails = Number(c.resetFails || 0) + 1; await kvPut(DBKEY, db); return fail(); }
     c.pwHash = secure(b.hash); c.resetPending = false; delete c.resetCode; delete c.resetExp; delete c.resetFails; await kvPut(DBKEY, db);
     return startSession(req, res, { role: 'customer', uid: c.id }, b.hash, db);
-  }
+  });
   if (req.method === 'POST' && p === '/api/login') {
     if (limited('login:' + ip, 10, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
     const b = await readBody(req, 1e5), row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
