@@ -391,3 +391,8 @@
 - Buchhaltung: Abstände, Tab-Leiste mit aktivem Reiter, Bankverbindung „manuell“ statt „manual“. Verträge: Abstand zwischen Werkzeugleiste und Tabelle.
 - Einstellungen: Speichern-Knopf klebt nicht mehr am unteren Rand (liegt am Ende des Formulars). Auswahl-Kacheln der Server-Automatik neu gestaltet. Dashboard: lange Handlungsliste scrollt, Schnellaktionen sind alle gleich.
 - Server: auch die Automatik (Monatsrechnungen/Mahnungen) schreibt über die Sperre; fehlende Mahn-Einstellungen werden mit Standardwerten ergänzt.
+
+## Nachtrag 55 – Infotexte entfernt, Admin-Layout vereinheitlicht
+- Erklärtexte entfernt (Backup, Archiv, Server-Sicherungen, Automatik, Bankimport, Beleg, Rechnungsformular, Ersteinrichtung, Portal: Dateien/Passwort/Löschung, leere Katalogeinträge gekürzt). Pflicht-, Rechts- und Fehlertexte bleiben.
+- Testdaten-Button steht ohne Zusatztext rechts unter den Backup-Karten; Backup-Karten volle Breite.
+- Admin: einheitliche Seitentitel, Karten, Kennzahlen-Raster, Filterleisten, Tabellen (Kopfzeilen, Abstände, Aktionsspalte), Seitenmenü-Abstände, Schnellaktionen mit fester Kachelhöhe.

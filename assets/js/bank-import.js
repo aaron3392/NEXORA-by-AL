@@ -127,7 +127,7 @@
     }
     /* ---------- Oberfläche ---------- */
     function statementFlow(done, startFile, wrapModal) {
-        const bk = NX.bookkeeping, m = NX.modal('Kontoauszug importieren', `<p class="mut">CSV, Excel (.xlsx) oder PDF. Die Datei wird nur in deinem Browser gelesen. Du prüfst die erkannten Buchungen, bevor sie übernommen werden.</p>
+        const bk = NX.bookkeeping, m = NX.modal('Kontoauszug importieren', `
 <div class="field"><label for="bi-f">Datei</label><input id="bi-f" type="file" accept=".csv,.txt,.xlsx,.pdf"></div><div id="bi-o"></div>`, { wide: true });
         const out = m.querySelector('#bi-o'), file = m.querySelector('#bi-f'); let src = null;
         const err = t => { out.innerHTML = '<p class="err" role="alert">' + esc(t) + '</p>'; };
@@ -198,7 +198,7 @@
     }
     function receiptForm(g, file, done) {
         const bk = NX.bookkeeping, cats = bk.categories(), isImg = /^data:image/.test(file.data || '');
-        const m = NX.modal('Beleg prüfen und speichern', `<div class="nx-bi-rcpt">${isImg ? '<img alt="Beleg" src="' + file.data + '" style="max-width:100%;max-height:240px;border-radius:10px;border:1px solid rgba(180,120,255,.3)">' : '<p class="mut">📄 ' + esc(file.name) + '</p>'}</div>${g._auto ? '<p class="mut">Die Angaben wurden aus dem Beleg gelesen. Bitte prüfen.</p>' : '<p class="mut">Bitte die Angaben vom Beleg eintragen. Das Foto wird als Beleg gespeichert.</p>'}
+        const m = NX.modal('Beleg prüfen und speichern', `<div class="nx-bi-rcpt">${isImg ? '<img alt="Beleg" src="' + file.data + '" style="max-width:100%;max-height:240px;border-radius:10px;border:1px solid rgba(180,120,255,.3)">' : '<p class="mut">📄 ' + esc(file.name) + '</p>'}</div>
 <form novalidate><div class="row"><div class="field"><label for="rv">Lieferant</label><input id="rv" name="vendor" value="${esc(g.vendor)}"></div><div class="field"><label for="rn">Rechnungsnummer</label><input id="rn" name="number" value="${esc(g.number)}"></div></div>
 <div class="row"><div class="field"><label for="rd">Datum</label><input id="rd" name="date" type="date" value="${esc(g.date || new Date().toISOString().slice(0, 10))}"></div><div class="field"><label for="rg">Bruttobetrag (€)</label><input id="rg" name="gross" inputmode="decimal" value="${esc(g.gross)}"></div></div>
 <div class="row"><div class="field"><label for="rc">Kategorie</label><select id="rc" name="category">${cats.map(c => `<option${c === g.category ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div><div class="field"><label for="rt">USt-Satz</label><select id="rt" name="vat">${[20, 10, 13, 0].map(v => `<option value="${v}"${v === g.vat ? ' selected' : ''}>${v} %</option>`).join('')}</select></div></div>

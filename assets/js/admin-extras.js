@@ -148,7 +148,7 @@
     var old = c.querySelector('.nx-ax-arch'); if (old) old.remove();
     var list = NX.accounts.archived(); if (!list.length) return;
     var box = document.createElement('section'); box.className = 'card nx-ax-arch';
-    box.innerHTML = '<h3>Archiv (' + list.length + ')</h3><p class="mut">Archivierte Konten sind deaktiviert. Nach 30 Tagen werden sie automatisch endgültig gelöscht; bis dahin lassen sie sich wiederherstellen. Geschäftsdaten bleiben erhalten.</p><ul>' +
+    box.innerHTML = '<h3>Archiv (' + list.length + ')</h3><ul>' +
       list.map(function (u) {
         var d = NX.accounts.daysLeft(u), by = u.archivedBy || 'Kunde';
         return '<li><div><strong>' + esc(u.first + ' ' + u.last) + '</strong> <span class="mut">' + esc(u.email) + '</span><br><small class="mut">Archiviert von: ' + esc(by) + (u.archivedAt || u.deletedAt ? ' am ' + esc(NX.date(new Date(u.archivedAt || u.deletedAt).toISOString().slice(0, 10))) : '') + ' · endgültige Löschung ' + (u.restoreUntil ? 'am ' + esc(NX.date(new Date(u.restoreUntil).toISOString().slice(0, 10))) + ' (in ' + d + (d === 1 ? ' Tag' : ' Tagen') + ')' : 'offen') + '</small></div><button type="button" class="btn ghost sm" data-ax-restore="' + esc(u.id) + '">Wiederherstellen</button></li>';
@@ -939,7 +939,7 @@
     function draw() {
       rq('GET', '/api/backups').then(function (r) {
         var l = r.ok ? r.j.backups : [];
-        sec.innerHTML = '<h3>Server-Sicherungen</h3><p class="mut">Der Server sichert die Datenbank täglich automatisch (die letzten 30 Tage bleiben erhalten). Dateianhänge sind nicht enthalten.</p><div class="acts"><button type="button" class="btn" data-sbk="new">Jetzt sichern</button></div>' +
+        sec.innerHTML = '<h3>Server-Sicherungen</h3><div class="acts"><button type="button" class="btn" data-sbk="new">Jetzt sichern</button></div>' +
           (l.length ? '<div class="tw"><table><thead><tr><th scope="col">Zeitpunkt</th><th scope="col">Art</th><th scope="col">Größe</th><th scope="col"></th></tr></thead><tbody>' + l.map(function (b) { return '<tr><td>' + esc(NX.dt(b.created_at)) + '</td><td>' + esc(kind[b.kind] || b.kind) + '</td><td>' + fsize(b.size) + '</td><td class="nx-ax-fact"><a class="btn ghost sm" href="/api/backups/' + b.id + '/download">Herunterladen</a> <button type="button" class="btn ghost sm" data-sbk="restore" data-id="' + b.id + '">Wiederherstellen</button></td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="mut">Noch keine Sicherung vorhanden.</p>');
       });
     }
@@ -977,7 +977,7 @@
     if (!beOn() || c.querySelector('.nx-ax-auto')) return;
     var S = NX.db.settings; S.auto = Object.assign({ subscriptions: true, reminders: false }, S.auto || {});
     var sec = document.createElement('section'); sec.className = 'card nx-ax-auto';
-    sec.innerHTML = '<h3>Automatik auf dem Server</h3><p class="mut">Läuft auch, wenn niemand angemeldet ist. Es wird nichts versendet; du prüfst und verschickst wie gewohnt.</p>' +
+    sec.innerHTML = '<h3>Automatik auf dem Server</h3>' +
       '<label class="nx-ax-chk"><input type="checkbox" data-auto="subscriptions"' + (S.auto.subscriptions ? ' checked' : '') + '> Monatsrechnungen automatisch als Entwurf erstellen, sobald sie fällig sind</label>' +
       '<label class="nx-ax-chk"><input type="checkbox" data-auto="reminders"' + (S.auto.reminders ? ' checked' : '') + '> Zahlungserinnerung und Mahnungen automatisch als Dokument anlegen (Fristen und Gebühren aus den Einstellungen)</label>';
     c.appendChild(sec);
