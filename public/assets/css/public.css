@@ -140,7 +140,7 @@ body.nx-public .btn.ghost:hover { background: rgba(112, 40, 232, .22); }
   background:
     radial-gradient(ellipse 46% 50% at 50% 50%, rgba(5, 3, 9, .52), transparent 72%),
     linear-gradient(180deg, rgba(5, 3, 9, .65) 0, transparent 20%),
-    linear-gradient(180deg, transparent 72%, rgba(5, 3, 9, .75) 92%, #050309 100%);
+    linear-gradient(180deg, transparent 80%, rgba(5, 3, 9, .7) 94%, #050309 100%);
 }
 .nx-hero__inner { position: relative; z-index: 2; width: min(100%, 880px); margin: 0 auto; }
 .nx-hero__logo {

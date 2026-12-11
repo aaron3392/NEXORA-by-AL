@@ -2824,7 +2824,6 @@ body:not(.light) select option:checked, body:not(.light) select option:hover { b
 .nx-ax-dash .card h3 { letter-spacing:.2px; }
 .nx-ax-dash .nx-ax-todo li button { background:rgba(139,63,225,.08); border-color:rgba(184,130,255,.2); }
 .nx-ax-dash .nx-ax-todo li button:hover { background:rgba(139,63,225,.2); }
-.nx-ax-dash .nx-ax-quick .btn:not(.ghost) { background:linear-gradient(100deg,#7020d8,#922dff); box-shadow:0 6px 18px rgba(146,45,255,.45); }
 .nx-ax-dash .nx-ax-quick .btn.ghost { background:rgba(139,63,225,.08); border-color:rgba(184,130,255,.3); }
 .nx-ax-dash .nx-ax-lg { background:rgba(139,63,225,.1); border-color:rgba(184,130,255,.22); }
 .nx-ax-dash .nx-ax-grid { stroke:rgba(220,190,255,.12); }
