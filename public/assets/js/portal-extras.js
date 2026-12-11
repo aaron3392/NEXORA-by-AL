@@ -12,7 +12,7 @@
   }
   function render() {
     var pc = document.getElementById('pc'); if (!pc) return;
-    pc.innerHTML = '<h1>Dateien</h1><section class="card"><p class="mut">Hier findest du Unterlagen, die wir für dich bereitgestellt haben.</p><div class="tw"><table><thead><tr><th scope="col">Datei</th><th scope="col">Zu</th><th scope="col">Größe</th><th scope="col">Datum</th><th scope="col"></th></tr></thead><tbody></tbody></table></div><p class="mut nx-pf-none" hidden>Noch keine Dateien vorhanden.</p></section>';
+    pc.innerHTML = '<h1>Dateien</h1><section class="card"><div class="tw"><table><thead><tr><th scope="col">Datei</th><th scope="col">Zu</th><th scope="col">Größe</th><th scope="col">Datum</th><th scope="col"></th></tr></thead><tbody></tbody></table></div><p class="mut nx-pf-none" hidden>Noch keine Dateien vorhanden.</p></section>';
     fetch('/api/files', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : { files: [] }; }).then(function (j) {
       var l = j.files || [], tb = pc.querySelector('tbody');
       tb.innerHTML = l.map(function (f) { return '<tr><td>' + esc(f.name) + '</td><td>' + esc(label(f.owner)) + '</td><td>' + fsize(f.size) + '</td><td>' + esc(NX.date(String(f.created_at).slice(0, 10))) + '</td><td><a class="btn ghost sm" href="/api/files/' + esc(f.id) + '">Herunterladen</a></td></tr>'; }).join('');
