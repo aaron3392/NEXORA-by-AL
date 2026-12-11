@@ -404,7 +404,7 @@
     }
     /* ---- Backup: manueller Export / Import (automatisches Backup ergänzt admin-extras.js) ---- */
     function backup(el) {
-        el.innerHTML = `<h1>Backup</h1><section class="card formcard nx-ax-manual"><h3>Manuelle Sicherung</h3><div class="acts"><button type="button" class="btn ghost" id="ex">Daten exportieren</button><button type="button" class="btn ghost" id="im">Backup importieren</button><input type="file" id="backup-file" accept="application/json,.json" hidden></div></section>`;
+        el.innerHTML = `<h1>Backup</h1><section class="card formcard nx-ax-manual"><h3>Manuelle Sicherung</h3><div class="acts"><button type="button" class="btn ghost sm" id="ex">Daten exportieren</button><button type="button" class="btn ghost sm" id="im">Backup importieren</button><input type="file" id="backup-file" accept="application/json,.json" hidden></div></section>`;
         NX.$('#ex', el).onclick = () => {
             const payload = JSON.stringify({ exportedAt: new Date().toISOString(), app: 'NEXORA by AL', version: NX.db.v || 1, data: NX.db }, null, 2);
             const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });

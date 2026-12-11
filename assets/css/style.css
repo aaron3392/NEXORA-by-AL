@@ -3030,14 +3030,20 @@ body.light { --mut: rgba(9,9,11,.72); }
 .nx-ax-dash .nx-ax-quick .btn { border-radius:16px; }
 
 /* Backup-Seite: Manuelle Sicherung und Automatisches Backup nebeneinander */
-:has(> .nx-ax-manual) { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:16px; align-items:stretch; }
+:has(> .nx-ax-manual) { display:grid; grid-template-columns:minmax(0, 1fr); gap:16px; align-items:start; }
 :has(> .nx-ax-manual) > * { margin:0; min-width:0; }
 :has(> .nx-ax-manual) > h1, :has(> .nx-ax-manual) > .nx-ax-sbk, :has(> .nx-ax-manual) > .nx-ax-clean { grid-column:1 / -1; }
 @media (max-width:900px) { :has(> .nx-ax-manual) { grid-template-columns:1fr; } }
 
 .cnt .nx-ax-manual, .cnt .nx-ax-abk { max-width:none; width:100%; }
-.nx-ax-manual > p.mut, .nx-ax-abk > p { margin:0 0 14px; }
-.nx-ax-abk .acts + p { margin-top:14px; }
+.nx-ax-manual { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 24px; }
+.admin-app .cnt .nx-ax-manual > h3, .admin-app .cnt .nx-ax-abk > h3 { margin:0; }
+.nx-ax-manual > .acts { margin:0; }
+.nx-ax-abk { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:center; column-gap:24px; row-gap:16px; }
+.nx-ax-abk > h3 { grid-column:1 / -1; }
+.nx-ax-abk > p { margin:0; }
+.nx-ax-abk > .acts { margin:0; justify-self:end; }
+@media (max-width:760px) { .nx-ax-abk { grid-template-columns:minmax(0, 1fr); } .nx-ax-abk > .acts { justify-self:start; } }
 .nx-ax-clean { grid-column:1 / -1; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; padding:6px 4px 0; }
 .nx-ax-clean .mut { font-size:.85rem; margin:0; flex:1 1 280px; }
 
@@ -3099,3 +3105,11 @@ body.light { --mut: rgba(9,9,11,.72); }
   .admin-app .cnt .kp, .admin-app .cnt .kp:has(> .kpi:nth-child(7)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-app .cnt .card, .admin-app .cnt .formcard, .admin-app .cnt .panel { padding: 18px; }
 }
+
+/* Backup: obere Karten kompakt */
+.admin-app .cnt .nx-ax-manual, .admin-app .cnt .nx-ax-abk { padding: 12px 18px; row-gap: 10px; }
+.admin-app .cnt .nx-ax-manual > h3, .admin-app .cnt .nx-ax-abk > h3 { font-size: .98rem; }
+.nx-ax-abk { row-gap: 8px; }
+.nx-ax-abk > p { font-size: .88rem; line-height: 1.45; }
+.nx-ax-abk > .acts, .nx-ax-manual > .acts { gap: 8px; }
+:has(> .nx-ax-manual) { gap: 12px; }
