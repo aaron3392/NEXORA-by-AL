@@ -51,7 +51,7 @@
       '<div class="nx-ax-row"><section class="card nx-ax-todo"><h3>Handlungsbedarf</h3>' +
       (list.length ? '<ul>' + list.map(function (i) { return '<li class="' + i.k + '"><button type="button" data-ax-go="' + i.v + '"' + (i.sel ? ' data-ax-sel="' + esc(i.sel) + '"' : '') + '><i aria-hidden="true"></i><span>' + esc(i.t) + '</span><b aria-hidden="true">›</b></button></li>'; }).join('') + '</ul>' : '<p class="nx-ax-ok">Alles erledigt – aktuell gibt es nichts, das Ihre Aufmerksamkeit braucht.</p>') +
       '</section><section class="card nx-ax-quick"><h3>Schnellaktionen</h3><div>' +
-      '<button type="button" class="btn" data-ax-go="verrechnung-rechnungen" data-ax-add>+ Neue Rechnung</button>' +
+      '<button type="button" class="btn ghost" data-ax-go="verrechnung-rechnungen" data-ax-add>+ Neue Rechnung</button>' +
       '<button type="button" class="btn ghost" data-ax-go="verrechnung-angebote" data-ax-add>+ Neues Angebot</button>' +
       '<button type="button" class="btn ghost" data-ax-go="projekte" data-ax-add>+ Neues Projekt</button>' +
       '<button type="button" class="btn ghost" data-ax-go="zeit-eintraege" data-ax-add>+ Zeit erfassen</button>' +
