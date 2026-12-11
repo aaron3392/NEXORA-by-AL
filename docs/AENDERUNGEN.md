@@ -359,3 +359,25 @@
 
 ## Nachtrag 49 – Zahlung bestätigen direkt in der Liste
 - Rechnungen: bei gemeldeter oder im Kontoauszug erkannter Zahlung erscheint in der Zeile der Knopf **Zahlung bestätigen** (Dialog mit Betrag und Datum, „Zahlung bestätigen“ oder „Nicht eingegangen“). Der Handlungsbedarf im Dashboard öffnet denselben Dialog direkt.
+
+## Nachtrag 50 – Sicherheit, Barrierefreiheit, Texte (Dezember 2026)
+- Sicherheits-Header (CSP, X-Frame-Options, HSTS, Permissions-Policy) auf allen Antworten.
+- Login-/Registrierungs-Sperre nutzt die letzte (vom Proxy gesetzte) IP aus X-Forwarded-For.
+- Kundenpasswörter: mindestens 12 Zeichen mit Buchstaben und Zahl (wie im Admin).
+- Interne Zeiteinträge werden nie an Kunden ausgeliefert.
+- Kunden können gegen eine Rechnung einen Einwand (Grund Pflicht) erheben; Admin sieht ihn im Handlungsbedarf und in der Rechnungsliste und markiert ihn als erledigt.
+- Datenschutz- und Kontakttext an die Serverspeicherung angepasst.
+- Barrierefreiheit: Skip-Link, größere Touch-Ziele, besserer Textkontrast, reduzierte Bewegung.
+
+## Nachtrag 51 – Sicherheit & Datenschutz (Runde 2)
+- Passwort-Zurücksetzen/Aktivierung nur noch mit **Aktivierungscode** (8 Zeichen, 7 Tage gültig, vom Admin im Kundendialog/„Passwort zurücksetzen" angezeigt). Neuer Endpunkt `POST /api/activate` (Rate-Limit, max. 10 Fehlversuche je Code); der öffentliche Schreibweg setzt keine Passwörter mehr.
+- `POST /api/probe`: liefert nur, ob für eine E-Mail eine Aktivierung offen ist (keine Kundenliste mehr öffentlich).
+- Öffentliche Ansicht enthält keine Kunden mehr; Einstellungen per Whitelist (öffentlich / Kunde getrennt).
+- Registrierung erzwingt Status „aktiv", doppelte E-Mail wird mit Hinweis abgewiesen.
+- Datenschutzerklärung: Punkte 3, 5, 6, 7, 9, 10 an die tatsächliche Verarbeitung angepasst (Hoster Ample, FormSubmit, Session-Cookie, Aktivierungscode).
+- Hinweis: Bestehende Kunden mit offener Aktivierung brauchen einmal „Passwort zurücksetzen" im Admin, um einen Code zu erhalten.
+
+## Nachtrag 52 – SEO
+- Alle Seiten: Beschreibung und Open-Graph-Angaben; Kundenportal mit `noindex`.
+- Server liefert `/robots.txt` und `/sitemap.xml` (Basis `NX_PUBLIC_URL`); die Admin-App sperrt alles; Admin und Kundenportal senden `X-Robots-Tag: noindex`.
+- Offen: Leistungen und Projekte werden per JavaScript befüllt (Suchmaschinen sehen wenig Text); kein Vorschaubild (`og:image`) und keine strukturierten Daten, da Firmendaten noch fehlen.

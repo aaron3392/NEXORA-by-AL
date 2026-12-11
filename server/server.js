@@ -64,9 +64,11 @@ function readBody(req, max = 12e6) {
 function readRaw(req, max) {
   return new Promise((ok, no) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > max) { no(Object.assign(new Error('Datei zu groß'), { code: 413 })); req.destroy(); } else ch.push(c); }); req.on('end', () => ok(Buffer.concat(ch))); req.on('error', no); });
 }
-function send(res, code, obj, extra) { const b = JSON.stringify(obj); res.writeHead(code, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, extra || {})); res.end(b); }
+/* Sicherheits-Header für alle Antworten */
+const SEC = { 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://formsubmit.co; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'", 'X-Frame-Options': 'DENY', 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' };
+function send(res, code, obj, extra) { const b = JSON.stringify(obj); res.writeHead(code, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, SEC, extra || {})); res.end(b); }
 const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(a => a[0]).map(a => [a[0], decodeURIComponent(a.slice(1).join('='))]));
-const ipOf = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const ipOf = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim();
 const hits = new Map();
 function limited(key, max, ms) { const n = Date.now(), a = (hits.get(key) || []).filter(t => n - t < ms); hits.set(key, a); return a.length >= max; }
 function hit(key) { const a = hits.get(key) || []; a.push(Date.now()); hits.set(key, a); }
@@ -92,17 +94,23 @@ function stripCustomerData(db) { const o = clone(db); delete o.auth; Object.keys
 
 /* ---------- Ansichten je Rolle ---------- */
 function emptyShape(db) { const o = {}; Object.keys(db).forEach(k => { o[k] = isArr(db[k]) ? [] : isObj(db[k]) ? {} : db[k]; }); return o; }
+/* Nur diese Einstellungen sind öffentlich; interne Werte (Stundensatz, Gebühren, letzte Rechnungspositionen …) nie */
+const PUBLIC_SETTINGS = ['company', 'owner', 'street', 'zip', 'city', 'country', 'email', 'phone', 'vatId', 'formsubmit', 'packages', 'hosting', 'showcase', 'servicePrices'];
+const CUSTOMER_SETTINGS = PUBLIC_SETTINGS.concat(['iban', 'bic', 'vatRate', 'dueDays', 'offerDays']);
+const pick = (o, keys) => { const r = {}; keys.forEach(k => { if (o[k] !== undefined) r[k] = o[k]; }); return r; };
 function publicView(db) {
   const v = emptyShape(db); delete v.auth;
-  v.settings = db.settings || {}; v.reviews = db.reviews || [];
-  v.customers = (db.customers || []).map(c => ({ id: c.id, email: c.email, status: c.status, role: c.role, resetPending: c.resetPending ? true : undefined }));
+  v.settings = pick(db.settings || {}, PUBLIC_SETTINGS); v.reviews = db.reviews || [];
+  v.customers = [];   /* keine Kundenliste für Anonyme (Prüfung des Reset-Status über /api/probe) */
   v.inquiries = (db.inquiries || []).map(i => ({ id: i.id }));
   return v;
 }
 function customerView(db, id) {
   const v = publicView(db), mine = x => x && x.customerId === id;
-  v.customers = (db.customers || []).filter(c => c.id === id);
-  ['projects', 'projectArchive', 'offers', 'invoices', 'reminders', 'time', 'support', 'subscriptions'].forEach(k => { if (isArr(db[k])) v[k] = db[k].filter(mine); });
+  v.settings = pick(db.settings || {}, CUSTOMER_SETTINGS);
+  v.customers = (db.customers || []).filter(c => c.id === id).map(c => { const x = Object.assign({}, c); delete x.resetCode; delete x.resetExp; delete x.resetFails; return x; });
+  ['projects', 'projectArchive', 'offers', 'invoices', 'reminders', 'support', 'subscriptions'].forEach(k => { if (isArr(db[k])) v[k] = db[k].filter(mine); });
+  v.time = [];   /* interne Zeiteinträge sind nie für Kunden sichtbar */
   v.offers = (v.offers || []).filter(o => o.status !== 'Entwurf');   /* Entwürfe sieht der Kunde nie (auch nicht über die Schnittstelle) */
   v.invoices = (v.invoices || []).filter(i => !i.draft).map(i => { const o = Object.assign({}, i); delete o.bankHints; return o; });
   const vis = new Set(v.invoices.map(i => i.id)); v.reminders = (v.reminders || []).filter(r => vis.has(r.invoiceId));
@@ -115,7 +123,7 @@ function employeeView(db, s) {
   perms.forEach(p => { (AREAS[p] ? AREAS[p].r : []).forEach(k => ro.add(k)); });
   if (perms.some(p => p !== 'einstellungen')) ro.add('customers');
   ro.forEach(k => { if (db[k] !== undefined) v[k] = clone(db[k]); });
-  v.customers = (v.customers || []).map(c => { const x = Object.assign({}, c); delete x.pwHash; return x; });
+  v.customers = (v.customers || []).map(c => { const x = Object.assign({}, c); delete x.pwHash; delete x.resetCode; delete x.resetExp; delete x.resetFails; return x; });
   v.auth = { user: s.uid, name: s.name || '', hash: s.ph || '', role: 'employee', perms, publicUrl: PUBLIC_URL };
   return v;
 }
@@ -152,6 +160,13 @@ function mergeCustomer(S, C, uid, ph) {
     if (si.claim && si.claim.at && si.claim.at !== si.claimDone) return;
     si.claim = { at: Date.now() }; delete si.claimResult;
   });
+  /* Einwand des Kunden gegen eine Rechnung (Grund ist Pflicht) */
+  if (isArr(C.invoices)) C.invoices.filter(mine).forEach(ci => {
+    const si = (out.invoices || []).find(x => x.id === ci.id && mine(x)); if (!si || si.draft || !isObj(ci.objection)) return;
+    if (si.objection && si.objection.at && si.objection.at !== si.objectionDone) return;
+    const reason = String(ci.objection.reason || '').trim().slice(0, 1000); if (reason.length < 3) return;
+    si.objection = { at: Date.now(), reason };
+  });
   const myProjects = new Set((out.projects || []).concat(out.projectArchive || []).filter(mine).map(p => p.id));
   if (isArr(C.reviews)) { const others = (out.reviews || []).filter(r => !myProjects.has(r.projectId)); out.reviews = others.concat(C.reviews.filter(r => myProjects.has(r.projectId))); }
   if (isObj(C.chat) && isArr(C.chat[uid])) { out.chat = out.chat || {}; out.chat[uid] = C.chat[uid].slice(-500); }
@@ -163,8 +178,7 @@ function mergePublic(S, C, ip) {
   (C.customers || []).forEach(c => {
     if (!c || !c.id || !c.email) return;
     const ex = (out.customers || []).find(x => x.id === c.id);
-    if (!ex) { if ((out.customers || []).some(x => String(x.email).toLowerCase() === String(c.email).toLowerCase())) return; if (limited('reg:' + ip, 5, 36e5)) return; hit('reg:' + ip); out.customers.push(Object.assign({}, c, { role: 'Kunde' }, c.pwHash ? { pwHash: secure(c.pwHash) } : {})); }
-    else if (ex.resetPending && c.pwHash && !isSecured(c.pwHash) && !c.resetPending) { ex.pwHash = secure(c.pwHash); ex.resetPending = false; }
+    if (!ex) { if ((out.customers || []).some(x => String(x.email).toLowerCase() === String(c.email).toLowerCase())) return; if (limited('reg:' + ip, 5, 36e5)) return; hit('reg:' + ip); out.customers.push(Object.assign({}, c, { role: 'Kunde', status: 'aktiv', resetPending: false }, c.pwHash ? { pwHash: secure(c.pwHash) } : {})); delete out.customers[out.customers.length - 1].resetCode; delete out.customers[out.customers.length - 1].resetExp; delete out.customers[out.customers.length - 1].resetFails; }
   });
   const known = new Set((out.inquiries || []).map(i => i.id));
   (C.inquiries || []).filter(i => i && i.subject && !known.has(i.id) && i.first && i.email).slice(0, 3).forEach(i => { if (limited('inq:' + ip, 20, 36e5)) return; hit('inq:' + ip); out.inquiries.push(Object.assign({}, i, { customerId: i.customerId && (out.customers || []).some(c => c.id === i.customerId) ? '' : (i.customerId || '') })); });
@@ -181,6 +195,7 @@ function mergeAdmin(S, C, base) {
   /* Entscheidungen und Zahlungsmeldungen der Kunden gehen nicht durch einen älteren Admin-Stand verloren */
   (S.offers || []).forEach(so => { if (!so.decision) return; const co = (out.offers || []).find(x => x.id === so.id); if (co && (!co.decision || Number(co.decision.at) < Number(so.decision.at))) { co.decision = so.decision; co.status = so.decision.st; delete co.decisionSeen; delete co.started; } });
   (S.invoices || []).forEach(si => { if (!si.claim) return; const ci = (out.invoices || []).find(x => x.id === si.id); if (ci && si.claim.at !== ci.claimDone && (!ci.claim || Number(ci.claim.at) < Number(si.claim.at))) { ci.claim = si.claim; delete ci.claimResult; } });
+  (S.invoices || []).forEach(si => { if (!si.objection) return; const ci = (out.invoices || []).find(x => x.id === si.id); if (ci && si.objection.at !== ci.objectionDone && (!ci.objection || Number(ci.objection.at) < Number(si.objection.at))) ci.objection = si.objection; });
   /* Kundenpasswörter und letzte Aktivität stammen vom Server */
   (out.customers || []).forEach(c => { const sc = (S.customers || []).find(x => x.id === c.id); if (sc) { if (sc.pwHash && isSecured(c.pwHash || sc.pwHash)) c.pwHash = sc.pwHash; if ((sc.lastActivity || 0) > (c.lastActivity || 0)) c.lastActivity = sc.lastActivity; } });
   (S.subscriptions || []).forEach(ss => { const cs = (out.subscriptions || []).find(x => x.id === ss.id); if (cs && (ss.generatedPeriods || []).length > (cs.generatedPeriods || []).length) Object.assign(cs, { nextDate: ss.nextDate, generatedPeriods: ss.generatedPeriods, lastInvoiceId: ss.lastInvoiceId }); });
@@ -292,6 +307,26 @@ async function api(req, res, url) {
     if (STAT_KV.test(k)) { const row = await kvGet(k), cur = row ? row.value : {}, nv = isObj(b.value) ? b.value : {}; Object.keys(nv).forEach(d => { if (/^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Number(nv[d]))) cur[d] = Math.max(Number(cur[d]) || 0, Math.min(Number(nv[d]), 1e7)); }); return send(res, 200, { ok: true, rev: await kvPut(k, cur) }); }
     return send(res, 404, { error: 'Unbekannt' });
   }
+  if (req.method === 'POST' && p === '/api/probe') {
+    /* Kundenportal: Muss für diese E-Mail ein neues Passwort mit Aktivierungscode vergeben werden? (verrät sonst nichts) */
+    if (limited('probe:' + ip, 40, 9e5)) return send(res, 429, { error: 'Zu viele Versuche.' }); hit('probe:' + ip);
+    const b = await readBody(req, 1e4), row = await kvGet(DBKEY), em = String(b.email || '').trim().toLowerCase();
+    const c = row && em ? (row.value.customers || []).find(x => String(x.email).toLowerCase() === em) : null;
+    const ok = !!(c && c.resetPending && c.status === 'aktiv' && c.resetCode && Number(c.resetExp || 0) > Date.now());
+    return send(res, 200, ok ? { reset: true, id: c.id } : { reset: false });
+  }
+  if (req.method === 'POST' && p === '/api/activate') {
+    /* Kundenkonto aktivieren: Passwort festlegen nur mit dem vom Admin mitgeteilten Aktivierungscode */
+    if (limited('act:' + ip, 15, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
+    const b = await readBody(req, 1e4), row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
+    const db = row.value, em = String(b.email || '').trim().toLowerCase(), code = String(b.code || '').trim().toUpperCase();
+    const c = em ? (db.customers || []).find(x => String(x.email).toLowerCase() === em) : null;
+    const fail = () => { hit('act:' + ip); return send(res, 403, { ok: false, error: 'Der Aktivierungscode ist ungültig oder abgelaufen.' }); };
+    if (!c || !c.resetPending || c.status !== 'aktiv' || !c.resetCode || !code || !b.hash || String(b.hash).length < 32 || Number(c.resetExp || 0) < Date.now() || Number(c.resetFails || 0) >= 10) return fail();
+    if (!safeEq(c.resetCode, code)) { c.resetFails = Number(c.resetFails || 0) + 1; await kvPut(DBKEY, db); return fail(); }
+    c.pwHash = secure(b.hash); c.resetPending = false; delete c.resetCode; delete c.resetExp; delete c.resetFails; await kvPut(DBKEY, db);
+    return startSession(req, res, { role: 'customer', uid: c.id }, b.hash, db);
+  }
   if (req.method === 'POST' && p === '/api/login') {
     if (limited('login:' + ip, 10, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
     const b = await readBody(req, 1e5), row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
@@ -397,6 +432,13 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const ADMIN_ONLY_JS = /^\/assets\/js\/(admin|admin-extras|billing|finance|time|bookkeeping|bank-import|admin-layout|live-sync|export)\.js$/;
 function serve(req, res, url) {
   let rel = decodeURIComponent(url.pathname);
+  if (rel === '/robots.txt' || rel === '/sitemap.xml') {
+    const base = PUBLIC_URL || ('http://' + (req.headers.host || 'localhost'));
+    const pub = MODE !== 'admin', ct = rel === '/robots.txt' ? 'text/plain; charset=utf-8' : 'application/xml; charset=utf-8';
+    const body = rel === '/robots.txt' ? (pub ? 'User-agent: *\nDisallow: /admin/\nDisallow: /api/\nSitemap: ' + base + '/sitemap.xml\n' : 'User-agent: *\nDisallow: /\n')
+      : '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + (pub ? ['index', 'leistungen', 'projekte', 'ueber-uns', 'kontakt', 'anfrage', 'impressum', 'datenschutz', 'agb'].map(x => '<url><loc>' + base + (x === 'index' ? '/' : '/' + x + '.html') + '</loc></url>').join('\n') + '\n' : '') + '</urlset>\n';
+    res.writeHead(200, Object.assign({ 'Content-Type': ct, 'Cache-Control': 'no-cache' }, SEC)); return res.end(body);
+  }
   if (MODE === 'public' && (rel === '/admin' || rel.startsWith('/admin/') || ADMIN_ONLY_JS.test(rel))) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Nicht gefunden'); }
   if (MODE === 'admin') {
     if (rel === '/' || rel === '/admin') { res.writeHead(302, { Location: '/admin/index.html' }); return res.end(); }
@@ -409,7 +451,7 @@ function serve(req, res, url) {
     fs.readFile(f, (e2, buf) => {
       if (e2) { res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end('<!doctype html><meta charset="utf-8"><title>Nicht gefunden</title><p>Seite nicht gefunden. <a href="/">Zur Startseite</a>'); }
       const ext = path.extname(f).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': /\.(png|jpe?g|svg|webp|ico|woff2)$/.test(ext) ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' });
+      res.writeHead(200, Object.assign({ 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': /\.(png|jpe?g|svg|webp|ico|woff2)$/.test(ext) ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' }, SEC, (MODE === 'admin' || rel.startsWith('/admin/') || rel === '/kundenportal.html') ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}));
       res.end(req.method === 'HEAD' ? undefined : buf);
     });
   });

@@ -2991,3 +2991,16 @@ html { color-scheme: dark; }
 /* Unterpunkte: weicher Schattenkasten wie zuvor, nur ohne Linie */
 .admin-app .side .side-sub-link:not(.on) { background: linear-gradient(100deg, rgba(139,63,225,.12), rgba(20,12,34,.55)); box-shadow: 0 3px 12px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04); margin: 4px 0; }
 .admin-app .side .side-sub-link:not(.on):hover { background: linear-gradient(100deg, rgba(139,63,225,.24), rgba(20,12,34,.6)); }
+
+/* Barrierefreiheit */
+.skip { position: absolute; left: 12px; top: -64px; z-index: 10000; background: #7c3aed; color: #fff; padding: 10px 16px; border-radius: 10px; font-weight: 600; text-decoration: none; }
+.skip:focus { top: 12px; outline: 2px solid #fff; outline-offset: 2px; }
+:root, body { --mut: rgba(255,255,255,.78); }
+body.light { --mut: rgba(9,9,11,.72); }
+@media (pointer: coarse) {
+  .btn, .btn.sm, button.btn, .side button, td .btn { min-height: 44px; }
+  .btn.sm { padding-top: 10px; padding-bottom: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}

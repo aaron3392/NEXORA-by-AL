@@ -166,6 +166,8 @@
             status: 'aktiv',
             pwHash: null,
             resetPending: true,
+            resetCode: NX.genCode(),
+            resetExp: Date.now() + 7 * 864e5,
             created: NX.today(),
             lastActivity: ''
         };
@@ -197,6 +199,7 @@
       <div class="field"><label for="un">Interne Notizen</label><textarea id="un" name="notes" rows="3">${esc(c.notes || '')}</textarea></div>
       <div class="acts"><button class="btn" type="submit">${isNew ? 'Benutzer anlegen' : 'Änderungen speichern'}</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button></div>
     </form>
+    ${c.resetPending && c.resetCode ? `<p class="note">Aktivierungscode für den Kunden: <b>${esc(c.resetCode)}</b> (gültig bis ${new Date(c.resetExp || 0).toLocaleDateString('de-AT')}). Bitte dem Kunden mitteilen, er braucht ihn beim ersten Anmelden im Kundenportal.</p>` : ''}
     ${isNew ? '' : `<div class="acts"><button type="button" class="btn ghost sm" data-reset>Passwort zurücksetzen</button><button type="button" class="btn ghost sm" data-delete>Benutzer archivieren (30 Tage)</button></div>`}
   `, { wide: true });
         const f = NX.$('form', m.body);
@@ -249,10 +252,12 @@
                     const target = NX.cust(c.id);
                     target.pwHash = null;
                     target.resetPending = true;
+                    target.resetCode = NX.genCode(); target.resetExp = Date.now() + 7 * 864e5; delete target.resetFails;
                     NX.log(`Passwort zurückgesetzt: ${target.id}`);
                     NX.toast('Passwort zurückgesetzt.');
                     m.close();
                     done();
+                    NX.modal('Aktivierungscode', `<p>Neuer Aktivierungscode für ${esc(target.first)} ${esc(target.last)}:</p><p style="font-size:1.6rem;letter-spacing:.15em"><b>${esc(target.resetCode)}</b></p><p class="mut">7 Tage gültig. Bitte dem Kunden mitteilen, er braucht ihn beim nächsten Anmelden im Kundenportal.</p>`);
                 }
             };
         const del = NX.$('[data-delete]', m.body);
