@@ -950,6 +950,29 @@
       if (b.dataset.sbk === 'restore') NX.confirm('Diese Sicherung wiederherstellen? Der aktuelle Stand wird vorher automatisch gesichert. Danach wird die Seite neu geladen.', 'Wiederherstellen').then(function (y) { if (!y) return; rq('POST', '/api/backups/' + b.dataset.id + '/restore').then(function (r) { if (r.ok) { NX.toast('Wiederhergestellt – lade neu …'); setTimeout(function () { location.reload(); }, 900); } else NX.toast(r.j.error || 'Nicht möglich.'); }); });
     });
   }
+
+  /* ---------- Testdaten löschen (ein Knopf; vorher automatische Sicherung) ---------- */
+  function cleanupCard(c) {
+    if (c.querySelector('.nx-ax-clean')) return;
+    var box = document.createElement('div'); box.className = 'nx-ax-clean';
+    box.innerHTML = '<button type="button" class="btn ghost sm" data-clean>Testdaten löschen</button>';
+    c.appendChild(box);
+    box.querySelector('[data-clean]').onclick = function () {
+      var D = NX.db, staff = function (x) { return x.role === 'Mitarbeiter'; };
+      var cnt = { k: (D.customers || []).filter(function (x) { return !staff(x); }).length, a: (D.inquiries || []).length, o: (D.offers || []).length, r: (D.invoices || []).length, p: (D.projects || []).length + (D.projectArchive || []).length };
+      NX.confirm('Wirklich alle Testdaten löschen?\n\n' + cnt.k + ' Kunden, ' + cnt.a + ' Anfragen, ' + cnt.o + ' Angebote, ' + cnt.r + ' Rechnungen, ' + cnt.p + ' Projekte samt Mahnungen, Zeiten, Verträgen und Nachrichten.\n\nDein Administrator-Konto und die Einstellungen bleiben erhalten. Vorher wird automatisch eine Sicherung angelegt.', 'Testdaten löschen').then(function (y) {
+        if (!y) return;
+        rq('POST', '/api/backups').then(function (r) {
+          if (!r.ok) { NX.toast('Die Sicherung vorher war nicht möglich – es wurde nichts gelöscht.'); return; }
+          D.customers = (D.customers || []).filter(staff);
+          ['inquiries', 'offers', 'invoices', 'reminders', 'projects', 'projectArchive', 'time', 'support', 'subscriptions', 'reviews', 'activity', 'mails'].forEach(function (k) { D[k] = []; });
+          D.chat = {};
+          NX.log('Testdaten gelöscht'); NX.save(); NX.toast('Alle Testdaten wurden gelöscht. Eine Sicherung wurde angelegt.');
+          setTimeout(function () { location.reload(); }, 900);
+        });
+      });
+    };
+  }
   function automationCard(c) {
     if (!beOn() || c.querySelector('.nx-ax-auto')) return;
     var S = NX.db.settings; S.auto = Object.assign({ subscriptions: true, reminders: false }, S.auto || {});
@@ -969,7 +992,7 @@
     if (id === 'dashboard') { dashboard(c); actLists(c); charts(c); kpiIcons(c); }
     if (id === 'user') { archivePanel(c); var tb = c.querySelector('#tb'); if (tb) new MutationObserver(function () { archivePanel(c); }).observe(tb, { childList: true }); }
     if (id === 'projekte') orderArchivePanel(c);
-    if (id === 'backup') { backupPanel(c); serverBackups(c); }
+    if (id === 'backup') { backupPanel(c); serverBackups(c); cleanupCard(c); }
     if (id === 'einstellungen') automationCard(c);
     if (id === 'kalender') calendarView(c);
     chips(c);

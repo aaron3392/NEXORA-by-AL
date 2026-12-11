@@ -381,3 +381,13 @@
 - Alle Seiten: Beschreibung und Open-Graph-Angaben; Kundenportal mit `noindex`.
 - Server liefert `/robots.txt` und `/sitemap.xml` (Basis `NX_PUBLIC_URL`); die Admin-App sperrt alles; Admin und Kundenportal senden `X-Robots-Tag: noindex`.
 - Offen: Leistungen und Projekte werden per JavaScript befüllt (Suchmaschinen sehen wenig Text); kein Vorschaubild (`og:image`) und keine strukturierten Daten, da Firmendaten noch fehlen.
+
+## Nachtrag 53 – Gleichzeitige Speicherungen
+- Schreibzugriffe auf die Hauptdaten (`PUT /api/db`, `/api/activate`) laufen nacheinander (Sperre im Server plus Postgres-Advisory-Lock, auch zwischen öffentlicher und Admin-App). So gehen Änderungen nicht verloren, wenn viele Kunden gleichzeitig speichern.
+
+## Nachtrag 54 – Testdaten löschen, Darstellung
+- Backup-Seite: Knopf „Testdaten löschen“ (legt vorher automatisch eine Sicherung an und löscht Kunden, Anfragen, Angebote, Rechnungen, Mahnungen, Projekte, Zeiten, Verträge, Nachrichten und Protokolle; Administrator-Konto und Einstellungen bleiben). „Manuelle Sicherung“ und „Automatisches Backup“ stehen nebeneinander.
+- Finanzübersicht: Monate ohne Rechnungen und ohne Zahlungseingang werden ausgeblendet.
+- Buchhaltung: Abstände, Tab-Leiste mit aktivem Reiter, Bankverbindung „manuell“ statt „manual“. Verträge: Abstand zwischen Werkzeugleiste und Tabelle.
+- Einstellungen: Speichern-Knopf klebt nicht mehr am unteren Rand (liegt am Ende des Formulars). Auswahl-Kacheln der Server-Automatik neu gestaltet. Dashboard: lange Handlungsliste scrollt, Schnellaktionen sind alle gleich.
+- Server: auch die Automatik (Monatsrechnungen/Mahnungen) schreibt über die Sperre; fehlende Mahn-Einstellungen werden mit Standardwerten ergänzt.

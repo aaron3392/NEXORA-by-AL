@@ -375,6 +375,7 @@
     const L2T = (a, k) => a.map(x => k.map(f => x[f]).join('|')).join('\n'), T2L = (t, k) => t.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const p = l.split('|'); const o = {}; k.forEach((f, i) => o[f] = (p[i] || '').trim()); return o; });
     function einstellungen(el) {
         const s = NX.db.settings;
+        s.reminderDays = Object.assign({ r: 7, m1: 7, m2: 7 }, s.reminderDays || {}); s.fees = Object.assign({ r: 0, m1: 0, m2: 0 }, s.fees || {});
         el.innerHTML = `<h1>Einstellungen</h1><form class="card formcard settings-form" novalidate>
  <h3>Unternehmensdaten</h3><div class="row"><div class="field"><label for="s1">Firmenname</label><input id="s1" name="company" value="${esc(s.company)}"></div><div class="field"><label for="s2">Inhaber</label><input id="s2" name="owner" value="${esc(s.owner)}"></div></div>
  <div class="row"><div class="field"><label for="s3">Straße & Nr.</label><input id="s3" name="street" value="${esc(s.street)}"></div><div class="field"><label for="s4">PLZ</label><input id="s4" name="zip" value="${esc(s.zip)}"></div><div class="field"><label for="s5">Ort</label><input id="s5" name="city" value="${esc(s.city)}"></div></div>
