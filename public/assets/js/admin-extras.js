@@ -26,6 +26,7 @@
       if (o.decision.st === 'Abgelehnt' && !o.decisionSeen) items.push({ k: 'warn', t: (o.type || 'Angebot') + ' ' + o.number + ' abgelehnt (' + who + '): ' + o.decision.reason, v: 'verrechnung-angebote', sel: 'button[data-act="edit"][data-id="' + o.id + '"]' });
     });
     (D.invoices || []).forEach(function (i) {
+      if (!i.draft && i.objection && i.objection.at !== i.objectionDone) items.push({ k: 'warn', t: 'Einwand zu Rechnung ' + i.number + ' (' + (NX.custName ? NX.custName(i.customerId) : '') + '): ' + String(i.objection.reason).slice(0, 80), v: 'verrechnung-rechnungen', sel: 'button[data-act="obj"][data-id="' + i.id + '"]' });
       if (i.draft || NX.open(i) <= 0) return; var who = NX.custName ? NX.custName(i.customerId) : '';
       if (i.claim && i.claim.at !== i.claimDone) items.push({ k: 'warn', t: 'Zahlung gemeldet: Rechnung ' + i.number + ' (' + who + ') – bitte prüfen und bestätigen', v: 'verrechnung-rechnungen', sel: 'button[data-act="pay"][data-id="' + i.id + '"]' });
       else if ((i.bankHints || []).length) items.push({ k: 'info', t: 'Zahlung im Kontoauszug erkannt: Rechnung ' + i.number + ' – bitte bestätigen', v: 'verrechnung-rechnungen', sel: 'button[data-act="pay"][data-id="' + i.id + '"]' });

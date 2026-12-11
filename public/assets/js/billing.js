@@ -13,11 +13,14 @@
         NX.db.settings.lastInvoiceItems = items.filter(i => i.desc && i.desc.trim()).map(i => ({ desc: i.desc.trim(), price: Math.max(0, Math.round(Number(i.price) || 0)) }));
     };
     const opts = (list, sel, lab) => list.map(x => `<option value="${esc(x.id)}"${x.id === sel ? ' selected' : ''}>${esc(lab(x))}</option>`).join('');
+    const objOn = i => !!(i && i.objection && i.objection.at !== i.objectionDone);
     const claimOn = i => !!(i && i.claim && i.claim.at !== i.claimDone);
     const hintsOn = i => ((i && i.bankHints) || []).length > 0 && NX.open(i) > 0;
-    const claimBadge = i => claimOn(i) && NX.open(i) > 0 ? ' ' + NX.badge('Zahlung gemeldet') : hintsOn(i) ? ' ' + NX.badge('Bankbuchung erkannt') : '';
+    const claimBadge = i => objOn(i) ? ' ' + NX.badge('Einwand') : claimOn(i) && NX.open(i) > 0 ? ' ' + NX.badge('Zahlung gemeldet') : hintsOn(i) ? ' ' + NX.badge('Bankbuchung erkannt') : '';
     const decBox = d => !d.decision ? '' : `<div class="note nx-dec-box ${d.decision.st === 'Angenommen' ? 'ok' : 'no'}"><b>Der Kunde hat ${d.decision.st === 'Angenommen' ? 'angenommen' : 'abgelehnt'}</b> (${NX.dt ? NX.dt(d.decision.at) : new Date(d.decision.at).toLocaleString('de-AT')})${d.decision.reason ? '<br>Grund: ' + esc(d.decision.reason) : ''}${d.started ? '<br>Entwicklung gestartet am ' + new Date(d.started).toLocaleDateString('de-AT') + '.' : ''}</div>`;
-    const payBox = d => { if (!claimOn(d) && !hintsOn(d)) return ''; const open = NX.calc(d.items, d.vat, d.disc).gross - NX.paid(d); if (open <= 0) return ''; const h = (d.bankHints || [])[0], amt = h ? Math.min(h.amount, open) : open;
+    const objBox = d => objOn(d) ? `<div class="note nx-pay-box"><b>Einwand des Kunden (${new Date(d.objection.at).toLocaleDateString('de-AT')})</b><br>${esc(d.objection.reason)}</div>` : '';
+    const payBox = d => objBox(d) + payBox0(d);
+    const payBox0 = d => { if (!claimOn(d) && !hintsOn(d)) return ''; const open = NX.calc(d.items, d.vat, d.disc).gross - NX.paid(d); if (open <= 0) return ''; const h = (d.bankHints || [])[0], amt = h ? Math.min(h.amount, open) : open;
         return `<div class="note nx-pay-box"><b>${claimOn(d) ? 'Der Kunde meldet, dass er bezahlt hat' + (d.claim.at ? ' (' + new Date(d.claim.at).toLocaleDateString('de-AT') + ')' : '') : 'Zahlung im Kontoauszug erkannt'}.</b><br>${(d.bankHints || []).map(x => 'Bankbuchung vom ' + NX.date(x.date) + ': ' + NX.eur(x.amount)).join('<br>')}${(d.bankHints || []).length ? '<br>' : ''}Die Rechnung gilt erst als bezahlt, wenn du die Zahlung bestätigst.<div class="row" style="margin-top:8px"><div class="field"><label for="cfa">Betrag (€)</label><input id="cfa" type="number" step="0.01" min="0" value="${(amt / 100).toFixed(2)}"></div><div class="field"><label for="cfd">Zahlungsdatum</label><input id="cfd" type="date" value="${h ? h.date : NX.today()}"></div></div><div class="acts"><button type="button" class="btn" data-cf>Zahlung bestätigen</button>${claimOn(d) ? '<button type="button" class="btn ghost" data-cn>Nicht eingegangen</button>' : ''}</div><p class="err" id="cfe"></p></div>`; };
     const selOpts = (arr, sel) => arr.map(s => `<option${s === sel ? ' selected' : ''}>${s}</option>`).join('');
     /* Positionen-Editor */
@@ -336,7 +339,7 @@
         items: () => [...NX.db.invoices].sort((a, b) => b.date.localeCompare(a.date)), text: i => i.number + ' ' + NX.custName(i.customerId), stat: i => NX.invStatus(i), dateOf: i => i.date,
         kpis: all => { const v = all.filter(i => !i.draft); return NX.kpi(v.filter(i => NX.open(i) > 0).length, 'Offene Rechnungen') + NX.kpi(v.filter(i => NX.open(i) <= 0).length, 'Bezahlt') + NX.kpi(NX.eur(v.reduce((s, i) => s + NX.open(i), 0)), 'Offener Betrag') + NX.kpi(NX.eur(v.reduce((s, i) => s + NX.paid(i), 0)), 'Eingegangen'); },
         head: ['Nummer', 'Kunde', 'Datum', 'Fällig', 'Brutto', 'Bezahlt', 'Offen', 'Status', ''],
-        row: i => [esc(i.number), esc(NX.custName(i.customerId)), NX.date(i.date), NX.date(i.due), NX.eur(NX.total(i)), NX.eur(NX.paid(i)), NX.eur(NX.open(i)), NX.badge(NX.invStatus(i)) + claimBadge(i), (claimOn(i) || hintsOn(i) ? NX.btn('pay', i.id, 'Zahlung bestätigen') : '') + NX.btn('view', i.id, 'Ansehen') + NX.btn('edit', i.id, 'Bearbeiten') + NX.btn('mail', i.id, 'Senden')],
+        row: i => [esc(i.number), esc(NX.custName(i.customerId)), NX.date(i.date), NX.date(i.due), NX.eur(NX.total(i)), NX.eur(NX.paid(i)), NX.eur(NX.open(i)), NX.badge(NX.invStatus(i)) + claimBadge(i), (objOn(i) ? NX.btn('obj', i.id, 'Einwand erledigt') : '') + (claimOn(i) || hintsOn(i) ? NX.btn('pay', i.id, 'Zahlung bestätigen') : '') + NX.btn('view', i.id, 'Ansehen') + NX.btn('edit', i.id, 'Bearbeiten') + NX.btn('mail', i.id, 'Senden')],
         onAdd: r => invoiceModal(null, r),
         act: (a, id, r) => { const i = NX.db.invoices.find(x => x.id === id); if (a === 'view')
             NX.viewDoc('invoice', i);
@@ -344,6 +347,8 @@
             invoiceModal(i, r);
         else if (a === 'pay')
             B.confirmPayment(i, r);
+        else if (a === 'obj')
+            NX.confirm('Einwand des Kunden zu ' + i.number + ' als bearbeitet markieren?\n\n' + (i.objection ? i.objection.reason : ''), 'Erledigt').then(ok => { if (!ok) return; i.objectionDone = i.objection && i.objection.at; NX.log('Einwand erledigt: ' + i.number); NX.save(); r(); });
         else
             B.sendDoc('invoice', i, r); }
     });

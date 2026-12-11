@@ -38,7 +38,8 @@
                     er.textContent = '';
                     return;
                 }
-                const x = NX.fd(f), c = D.customers.find(u => u.email.toLowerCase() === x.email.trim().toLowerCase());
+                const x = NX.fd(f); let c = D.customers.find(u => u.email.toLowerCase() === x.email.trim().toLowerCase());
+                const pr = NX.resetProbe; if (!c && pr && pr.email === x.email.trim().toLowerCase()) c = { id: pr.id, email: x.email.trim(), status: 'aktiv', role: 'Kunde', resetPending: true, pwHash: null };
                 if (c && c.resetPending && c.status === 'aktiv')
                     return resetForm(c);
                 if (!c || !c.pwHash || await NX.hash(x.pw) !== c.pwHash) {
@@ -81,16 +82,22 @@
             });
         }
         function resetForm(c) {
-            const m = NX.modal('Neues Passwort festlegen', '<p class="mut">Ihr Passwort wurde zurückgesetzt. Bitte vergeben Sie ein neues.</p><form novalidate><div class="field"><label for="r1">Neues Passwort</label><input id="r1" name="n1" type="password" autocomplete="new-password"></div><div class="field"><label for="r2">Wiederholen</label><input id="r2" name="n2" type="password" autocomplete="new-password"></div><button class="btn" type="submit">Speichern</button></form>');
+            const m = NX.modal('Neues Passwort festlegen', '<p class="mut">Für Ihr Konto muss ein Passwort festgelegt werden. Geben Sie dazu den Aktivierungscode ein, den wir Ihnen mitgeteilt haben.</p><form novalidate><div class="field"><label for="r0">Aktivierungscode</label><input id="r0" name="code" autocomplete="one-time-code" autocapitalize="characters"></div><div class="field"><label for="r1">Neues Passwort</label><input id="r1" name="n1" type="password" autocomplete="new-password"></div><div class="field"><label for="r2">Wiederholen</label><input id="r2" name="n2" type="password" autocomplete="new-password"></div><button class="btn" type="submit">Speichern</button></form>');
             const f = NX.$('form', m.body);
-            f.onsubmit = NX.guard(async (e) => { e.preventDefault(); if (!NX.check(f, { n1: ['req', 'pw'], n2: ['req'] }))
+            f.onsubmit = NX.guard(async (e) => { e.preventDefault(); if (!NX.check(f, { code: ['req'], n1: ['req', 'pw'], n2: ['req'] }))
                 return; const x = NX.fd(f); if (x.n1 !== x.n2)
-                return setErr(f, 'n2', 'Die Passwörter stimmen nicht überein.'); c.pwHash = await NX.hash(x.n1); c.resetPending = false; NX.log('Kunde setzt neues Passwort: ' + c.id); await srvLogin(c.email, c.pwHash); NX.sess.set('customer', c.id); m.close(); app(); });
+                return setErr(f, 'n2', 'Die Passwörter stimmen nicht überein.');
+                const BE = NX.backend, h = await NX.hash(x.n1);
+                if (BE && BE.on) { const r = await BE.activate(c.email, String(x.code || '').trim(), h); if (!r.ok) return setErr(f, 'code', r.error || 'Der Aktivierungscode ist ungültig oder abgelaufen.'); c = D.customers.find(u => u.id === c.id) || c; }
+                else { c.pwHash = h; c.resetPending = false; }
+                NX.log('Kunde setzt neues Passwort: ' + c.id);
+                NX.sess.set('customer', c.id); m.close(); app(); });
         }
         /* Mit Server: nach Registrierung bzw. neuem Passwort sofort serverseitig anmelden, damit Profiländerungen gespeichert werden (wartet kurz, bis der Server das Konto kennt). */
         async function srvLogin(email, hash) {
-            const BE = NX.backend; if (!BE || !BE.on) return;
-            for (let i = 0; i < 8; i++) { await new Promise(r => setTimeout(r, 700)); if (await BE.login('customer', email, hash)) return; }
+            const BE = NX.backend; if (!BE || !BE.on) return true;
+            for (let i = 0; i < 8; i++) { await new Promise(r => setTimeout(r, 700)); if (await BE.login('customer', email, hash)) return true; }
+            return false;
         }
         function regForm() {
             av.innerHTML = `<form novalidate><div class="row"><div class="field"><label for="g1">Vorname <span class="req">*</span></label><input id="g1" name="first" autocomplete="given-name"></div><div class="field"><label for="g2">Nachname <span class="req">*</span></label><input id="g2" name="last" autocomplete="family-name"></div></div><div class="field"><label for="g3">E-Mail-Adresse <span class="req">*</span></label><input id="g3" name="email" type="email" autocomplete="email"></div><div class="field"><label for="g4">Telefonnummer <span class="req">*</span></label><input id="g4" name="phone" type="tel" autocomplete="tel"></div><div class="field"><label for="g5">Passwort <span class="req">*</span></label><input id="g5" name="pw" type="password" autocomplete="new-password"></div><div class="field"><label for="g6">Passwort bestätigen <span class="req">*</span></label><input id="g6" name="pw2" type="password" autocomplete="new-password"></div><button class="btn" type="submit">Konto erstellen</button></form>`;
@@ -118,7 +125,7 @@
                     D.customers.push(c);
                 }
                 NX.log('Kunde registriert: ' + c.id);
-                await srvLogin(c.email, c.pwHash);
+                if (!(await srvLogin(c.email, c.pwHash))) { const i = D.customers.indexOf(c); if (i >= 0 && !ex) D.customers.splice(i, 1); return setErr(f, 'email', 'Die Registrierung war nicht möglich. Existiert mit dieser E-Mail-Adresse bereits ein Konto? Dann melden Sie sich bitte an.'); }
                 NX.sess.set('customer', c.id);
                 NX.toast('Konto erstellt.');
                 app();
@@ -144,12 +151,21 @@
             return NX.offStatus(o) === 'Versendet' ? `<span class="nx-da"><button type="button" class="btn sm" data-da="accept:${id}">Annehmen</button><button type="button" class="btn ghost sm" data-da="reject:${id}">Ablehnen</button></span>` : '';
         }
         const inv = invOf(t, id); if (!inv || NX.open(inv) <= 0) return '';
+        const objWait = inv.objection && inv.objection.at !== inv.objectionDone;
+        if (objWait) return '<small class="nx-dec wait">Einwand gesendet – wird von uns geprüft</small>';
         if (inv.claim && inv.claim.at !== inv.claimDone) return '<small class="nx-dec wait">Zahlung gemeldet – wird von uns geprüft</small>';
-        return `<span class="nx-da"><button type="button" class="btn sm" data-da="paid:${inv.id}">Ich habe bezahlt</button></span>` + (inv.claimResult === 'abgelehnt' ? '<small class="nx-dec no">Ihre letzte Zahlungsmeldung konnte noch nicht bestätigt werden.</small>' : '');
+        return `<span class="nx-da"><button type="button" class="btn sm" data-da="paid:${inv.id}">Ich habe bezahlt</button><button type="button" class="btn ghost sm" data-da="obj:${inv.id}">Einwand erheben</button></span>` + (inv.claimResult === 'abgelehnt' ? '<small class="nx-dec no">Ihre letzte Zahlungsmeldung konnte noch nicht bestätigt werden.</small>' : '');
     };
     const docAct = (e, c, redraw) => {
         const b = e.target.closest('[data-da]'); if (!b) return false;
         const [a, id] = b.dataset.da.split(':'), D = NX.db;
+        if (a === 'obj') {
+            const inv = D.invoices.find(x => x.id === id); if (!inv || inv.customerId !== c.id) return true;
+            const m = NX.modal('Einwand zu ' + (inv.kind || 'Rechnung') + ' ' + inv.number, '<form novalidate><p class="mut">Bitte teilen Sie uns mit, was nicht stimmt. Wir melden uns bei Ihnen.</p><div class="field"><label for="ojr">Grund <span class="req">*</span></label><textarea id="ojr" name="reason" rows="4" maxlength="1000"></textarea><small class="err"></small></div><div class="acts"><button class="btn" type="submit">Einwand senden</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button></div></form>');
+            const f = NX.$('form', m.body); NX.$('[data-cancel]', f).onclick = () => m.close();
+            f.onsubmit = ev => { ev.preventDefault(); const r = f.reason.value.trim(); if (r.length < 3) { NX.$('.err', f).textContent = 'Bitte einen Grund angeben.'; return; } inv.objection = { reason: r, at: Date.now() }; NX.log('Kunde erhebt Einwand: ' + inv.number); NX.save(); m.close(); NX.toast('Danke! Wir melden uns bei Ihnen.'); redraw(); };
+            return true;
+        }
         if (a === 'paid') {
             const inv = D.invoices.find(x => x.id === id); if (!inv || inv.customerId !== c.id) return true;
             NX.confirm(`Haben Sie ${inv.kind || 'die Rechnung'} ${inv.number} (${NX.eur(NX.open(inv))}) bezahlt? Wir prüfen den Zahlungseingang und bestätigen ihn.`, 'Ja, ich habe bezahlt').then(ok => {
@@ -253,7 +269,7 @@
     function profil(el, c) {
         el.innerHTML = `<h1>Mein Profil</h1>
         <form class="card formcard" id="profile-data" novalidate><h2>Persönliche Daten</h2><div class="row"><div class="field"><label for="a1">Vorname <span class="req">*</span></label><input id="a1" name="first" value="${esc(c.first)}"></div><div class="field"><label for="a2">Nachname <span class="req">*</span></label><input id="a2" name="last" value="${esc(c.last)}"></div></div><div class="row"><div class="field"><label for="a3">E-Mail-Adresse <span class="req">*</span></label><input id="a3" name="email" type="email" value="${esc(c.email)}"></div><div class="field"><label for="a4">Telefonnummer <span class="req">*</span></label><input id="a4" name="phone" value="${esc(c.phone)}"></div></div><div class="row"><div class="field"><label for="a5">Straße</label><input id="a5" name="street" value="${esc(c.street)}"></div><div class="field"><label for="a6">Hausnummer</label><input id="a6" name="no" value="${esc(c.no)}"></div></div><div class="row"><div class="field"><label for="a7">Postleitzahl</label><input id="a7" name="zip" value="${esc(c.zip)}"></div><div class="field"><label for="a8">Ort</label><input id="a8" name="city" value="${esc(c.city)}"></div><div class="field"><label for="a9">Land</label><input id="a9" name="country" value="${esc(c.country)}"></div></div><button class="btn" type="submit">Profil speichern</button></form>
-        <form class="card formcard" id="profile-password" novalidate><h2>Passwort ändern</h2><p class="mut">Bestätige zuerst dein bisheriges Passwort und vergib anschließend ein neues Passwort mit mindestens 8 Zeichen.</p><div class="field"><label for="cp-current">Aktuelles Passwort</label><input id="cp-current" name="current" type="password" autocomplete="current-password"></div><div class="field"><label for="cp-new">Neues Passwort</label><input id="cp-new" name="newpw" type="password" autocomplete="new-password"></div><div class="field"><label for="cp-confirm">Neues Passwort wiederholen</label><input id="cp-confirm" name="confirm" type="password" autocomplete="new-password"></div><p class="err" id="pw-error" role="alert"></p><button class="btn" type="submit">Passwort speichern</button></form>
+        <form class="card formcard" id="profile-password" novalidate><h2>Passwort ändern</h2><p class="mut">Bestätige zuerst dein bisheriges Passwort und vergib anschließend ein neues Passwort mit mindestens 12 Zeichen (Buchstaben und Zahl).</p><div class="field"><label for="cp-current">Aktuelles Passwort</label><input id="cp-current" name="current" type="password" autocomplete="current-password"></div><div class="field"><label for="cp-new">Neues Passwort</label><input id="cp-new" name="newpw" type="password" autocomplete="new-password"></div><div class="field"><label for="cp-confirm">Neues Passwort wiederholen</label><input id="cp-confirm" name="confirm" type="password" autocomplete="new-password"></div><p class="err" id="pw-error" role="alert"></p><button class="btn" type="submit">Passwort speichern</button></form>
         <section class="card formcard" aria-labelledby="delete-account-title"><h2 id="delete-account-title">Konto löschen</h2><p class="mut">Du kannst die Löschung deines Kundenkontos beantragen. Nach der Bestätigung wird dein Konto deaktiviert und 30 Tage im Archiv aufbewahrt; erst danach wird es endgültig gelöscht. Innerhalb dieser Frist kannst du dein Konto nach der Anmeldung wiederherstellen. Bereits erstellte Angebote, Rechnungen und Geschäftsunterlagen bleiben davon unberührt.</p><button class="btn danger" id="delete-account" type="button">Kundenkonto löschen</button></section>`;
         const f = NX.$('#profile-data', el);
         f.onsubmit = NX.guard(async (e) => { e.preventDefault(); if (!NX.check(f, { first: ['req'], last: ['req'], email: ['req', 'email'], phone: ['req', 'phone'] })) return; const x = NX.fd(f); if (NX.db.customers.some(u => u.id !== c.id && u.email.toLowerCase() === x.email.toLowerCase())) return setErr(f, 'email', 'Diese E-Mail-Adresse wird bereits verwendet.'); Object.keys(x).forEach(k => c[k] = x[k].trim()); NX.log('Profil aktualisiert: ' + c.id); NX.toast('Profil gespeichert.'); });

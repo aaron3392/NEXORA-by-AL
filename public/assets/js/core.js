@@ -50,13 +50,21 @@
         /* Serverseitige Anmeldung: bei Erfolg wird die Datenansicht dieser Rolle in NX.db geladen (gleiches Objekt, bleibt für Seitenlogik gültig). */
         BE.login = async (role, user, hash) => {
             try {
-                const r = await post('/api/login', { role, user, hash }); if (!r.ok) return false; const j = await r.json();
+                const r = await post('/api/login', { role, user, hash }); if (!r.ok) return false; const j = await r.json(); return BE.take(j);
+            } catch (e) { return false; }
+        };
+        BE.activate = async (email, code, hash) => {
+            try { const r = await post('/api/activate', { email, code, hash }); const j = await r.json().catch(() => ({})); if (!r.ok) return { ok: false, error: j.error || 'Aktivierung nicht möglich.' }; return { ok: BE.take(j) }; } catch (e) { return { ok: false, error: 'Keine Verbindung zum Server.' }; }
+        };
+        BE.take = j => {
+            try {
                 BE.role = j.role; BE.rev = j.rev || BE.rev; BE.empty = false;
                 if (NX.db) { Object.keys(NX.db).forEach(k => delete NX.db[k]); Object.assign(NX.db, j.db); }
                 rawSet.call(localStorage, KEY, JSON.stringify(j.db)); Object.keys(j.kv || {}).forEach(k => rawSet.call(localStorage, k, JSON.stringify(j.kv[k])));
                 return true;
             } catch (e) { return false; }
         };
+        BE.probe = async email => { try { const r = await post('/api/probe', { email }); return r.ok ? await r.json() : { reset: false }; } catch (e) { return { reset: false }; } };
         BE.setup = async (code, user, hash) => {
             try {
                 const r = await post('/api/setup', { code, user, hash, db: NX.db }); const j = await r.json().catch(() => ({}));
@@ -72,9 +80,9 @@
         document.addEventListener('submit', async ev => {
             const f = ev.target; if (!f || !f.elements || !f.elements.email || !f.elements.pw || !f.querySelector('#lerr') || !f.closest('#av')) return;
             const email = f.elements.email.value.trim(), pw = f.elements.pw.value; if (!email || !pw || !NX.db) return;
-            const c = (NX.db.customers || []).find(u => String(u.email).toLowerCase() === email.toLowerCase());
-            if (c && c.resetPending && c.status === 'aktiv') return;
             ev.preventDefault(); ev.stopImmediatePropagation();
+            const pr = await BE.probe(email);
+            if (pr && pr.reset) { NX.resetProbe = { email: email.toLowerCase(), id: pr.id }; if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true })); return; }   /* Passwort mit Aktivierungscode festlegen (Portal-Skript) */
             const ok = await BE.login('customer', email, await NX.hash(pw));
             if (!ok) { const er = f.querySelector('#lerr'); if (er) er.textContent = 'E-Mail-Adresse oder Passwort ist falsch.'; return; }
             if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true }));
@@ -88,6 +96,8 @@
     const iso = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
     NX.serviceNames = ['Individuelles Webdesign', 'Responsive Unternehmenswebsites', 'Webentwicklung und Webanwendungen', 'Kundenportale', 'Admin-Dashboards und Verwaltungssysteme', 'Individuelle Softwarelösungen', 'Mobile Apps für iOS und Android', 'Automatisierungen und digitale Geschäftsprozesse', 'Individuelle Vertriebs- und Unternehmenssysteme', 'Hosting und technische Betreuung', 'Wartung, Updates und Support'];
     NX.priceText = v => { v = String(v == null ? '' : v).trim(); if (!v) return ''; return /^\d+([.,]\d+)?$/.test(v) ? 'ab ' + v + ' €' : v; };
+    /* Aktivierungscode für neue oder zurückgesetzte Kundenkonten (8 Zeichen, ohne verwechselbare Zeichen) */
+    NX.genCode = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', b = new Uint8Array(8); (window.crypto || window.msCrypto).getRandomValues(b); return Array.from(b, x => A[x % A.length]).join(''); };
     NX.esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     NX.$ = (s, r) => (r || document).querySelector(s);
     NX.$$ = (s, r) => [...(r || document).querySelectorAll(s)];
@@ -316,8 +326,8 @@
                 m = el.type === 'checkbox' ? 'Bitte bestätigen.' : 'Pflichtfeld.';
             else if (r.includes('email') && v && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v))
                 m = 'Bitte eine gültige E-Mail-Adresse eingeben.';
-            else if (r.includes('pw') && v && v.length < 8)
-                m = 'Mindestens 8 Zeichen.';
+            else if (r.includes('pw') && v && (v.length < 12 || !/[A-Za-z]/.test(v) || !/\d/.test(v)))
+                m = 'Mindestens 12 Zeichen mit Buchstaben und Zahl.';
             else if (r.includes('phone') && v && !/^[+\d][\d\s()\/-]{5,}$/.test(v))
                 m = 'Bitte eine gültige Telefonnummer eingeben.';
             const box = el.closest('.field');
