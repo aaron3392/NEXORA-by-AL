@@ -960,15 +960,25 @@
     box.querySelector('[data-clean]').onclick = function () {
       var D = NX.db, staff = function (x) { return x.role === 'Mitarbeiter'; };
       var cnt = { k: (D.customers || []).filter(function (x) { return !staff(x); }).length, a: (D.inquiries || []).length, o: (D.offers || []).length, r: (D.invoices || []).length, p: (D.projects || []).length + (D.projectArchive || []).length };
-      NX.confirm('Wirklich alle Testdaten löschen?\n\n' + cnt.k + ' Kunden, ' + cnt.a + ' Anfragen, ' + cnt.o + ' Angebote, ' + cnt.r + ' Rechnungen, ' + cnt.p + ' Projekte samt Mahnungen, Zeiten, Verträgen und Nachrichten.\n\nDein Administrator-Konto und die Einstellungen bleiben erhalten. Vorher wird automatisch eine Sicherung angelegt.', 'Testdaten löschen').then(function (y) {
+      NX.confirm('Wirklich alle Testdaten löschen?\n\n' + cnt.k + ' Kunden, ' + cnt.a + ' Anfragen, ' + cnt.o + ' Angebote, ' + cnt.r + ' Rechnungen, ' + cnt.p + ' Projekte samt Mahnungen, Zeiten, Verträgen, Nachrichten, hochgeladenen Dateien sowie Ausgaben und Bankbuchungen der Buchhaltung.\n\nDein Administrator-Konto und die Einstellungen bleiben erhalten. Vorher wird automatisch eine Sicherung angelegt.', 'Testdaten löschen').then(function (y) {
         if (!y) return;
         rq('POST', '/api/backups').then(function (r) {
           if (!r.ok) { NX.toast('Die Sicherung vorher war nicht möglich – es wurde nichts gelöscht.'); return; }
           D.customers = (D.customers || []).filter(staff);
           ['inquiries', 'offers', 'invoices', 'reminders', 'projects', 'projectArchive', 'time', 'support', 'subscriptions', 'reviews', 'activity', 'mails'].forEach(function (k) { D[k] = []; });
           D.chat = {};
-          NX.log('Testdaten gelöscht'); NX.save(); NX.toast('Alle Testdaten wurden gelöscht. Eine Sicherung wurde angelegt.');
-          setTimeout(function () { location.reload(); }, 900);
+          try {   /* Buchhaltung: Ausgaben, Bank, Belege usw. leeren; Steuer-Einstellungen und Kategorien bleiben */
+            var ak = 'nx_accounting_v1', A = JSON.parse(localStorage.getItem(ak) || 'null');
+            if (A) { ['expenses', 'bank', 'matches', 'assets', 'receipts', 'audit', 'incomeIds'].forEach(function (k) { if (k in A) A[k] = []; }); localStorage.setItem(ak, JSON.stringify(A)); }
+          } catch (e) { }
+          NX.log('Testdaten gelöscht'); NX.save();
+          rq('GET', '/api/files').then(function (fr) {   /* hochgeladene Dateien löschen */
+            var list = fr.ok && fr.j && fr.j.files ? fr.j.files : [];
+            return list.reduce(function (pr, f) { return pr.then(function () { return rq('DELETE', '/api/files/' + encodeURIComponent(f.id)); }); }, Promise.resolve());
+          }).catch(function () { }).then(function () {
+            NX.toast('Alle Testdaten wurden gelöscht. Eine Sicherung wurde angelegt.');
+            setTimeout(function () { location.reload(); }, 900);
+          });
         });
       });
     };

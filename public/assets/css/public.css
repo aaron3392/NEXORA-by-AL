@@ -132,6 +132,7 @@ body.nx-public .btn.ghost:hover { background: rgba(112, 40, 232, .22); }
 .nx-hero__bg {
   position: absolute; inset: 0; z-index: 0;
   background: #050309 url("../images/nexora-hero-bg.jpg") center bottom / cover no-repeat;
+  background-image: image-set(url("../images/nexora-hero-bg.webp") type("image/webp"), url("../images/nexora-hero-bg.jpg") type("image/jpeg"));
   transform-origin: 50% 80%; animation: nxDrift 28s ease-in-out infinite alternate;
 }
 @keyframes nxDrift { from { transform: scale(1); } to { transform: scale(1.045); } }
@@ -349,9 +350,12 @@ body.nx-public footer.nx-ftr a:hover { color: #fff; }
 .nx-foot-brand img { width: 190px; height: auto; display: block; margin-bottom: 18px; }
 .nx-foot-brand p { max-width: 40ch; line-height: 1.7; }
 .nx-foot h4 { font-size: .8rem; letter-spacing: .16em; text-transform: uppercase; color: #e3c4ff; margin-bottom: 16px; }
-.nx-foot nav { display: flex; flex-direction: column; gap: 11px; }
+.nx-foot nav { display: flex; flex-direction: column; gap: 0; }
+.nx-foot nav a, .nx-legal a { display: inline-flex; align-items: center; min-height: 44px; }
+.nx-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.field.chk input[type=checkbox] { width: 22px; height: 22px; min-width: 22px; margin: 2px 0 0; accent-color: #a855f7; cursor: pointer; }
 .nx-foot-bottom { margin-top: 48px; padding-top: 22px; border-top: 1px solid rgba(168, 85, 247, .2); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: .86rem; }
-.nx-legal { display: flex; gap: 22px; flex-wrap: wrap; }
+.nx-legal { display: flex; gap: 0 22px; flex-wrap: wrap; }
 @media (max-width: 900px) { .nx-foot-grid { grid-template-columns: 1fr 1fr; } .nx-foot-brand { grid-column: 1 / -1; } }
 @media (max-width: 520px) { .nx-foot { padding-top: 48px; } .nx-foot-grid { grid-template-columns: 1fr; gap: 30px; } }
 
@@ -430,3 +434,6 @@ html { overflow-x: clip; }
 body { max-width: 100%; }
 img, video, iframe { max-width: 100%; }
 
+.nx-chip { min-height: 44px; }
+.nx-foot-bottom { align-items: center; }
+body.nx-public .tabs .btn { min-height: 44px; }
