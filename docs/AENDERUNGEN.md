@@ -473,3 +473,7 @@
 - `datenschutz.html`: Absätze zu Support-Anfragen, Webseiten-Überwachung/Leistungsübersicht und Hilfe & Anleitungen (unter Punkt 6), Speicherdauer (Punkt 10) um Löschung dieser Daten und 90 Tage Prüfverlauf ergänzt. FormSubmit-Abschnitte unverändert.
 - Neu `server/retention.js`: Im täglichen Lauf der Admin-App werden Support-Anfragen (samt Nachrichten und Anhängen), Leistungen, überwachte Webseiten (samt Verlauf und Meldungen) und kundenbezogene Wissensartikel von Kunden gelöscht, die im Kundenbestand nicht mehr vorkommen (also nach Ablauf der 30-Tage-Frist). Allgemeine Artikel bleiben. Sicherheitsbremse: ohne lesbaren Kundenbestand wird nichts gelöscht.
 - Lokal getestet: Daten eines unbekannten Kunden entfernt, Daten eines vorhandenen Kunden und allgemeine Artikel bleiben.
+
+## Nachtrag 69 – Mail-Empfänger aus den Unternehmensdaten (14.12.2026, lokal)
+- `server/mailer.js`: Standardanbieter ist FormSubmit; Empfänger ist die E-Mail-Adresse aus Admin → Einstellungen → Unternehmensdaten (Feld E-Mail bzw. FormSubmit-Adresse). Keine Umgebungsvariablen mehr nötig. `ALERT_TO` und `MAIL_PROVIDER` bleiben als optionale Überschreibung (`MAIL_PROVIDER=none` schaltet Mails aus). Die Adresse wird bei jedem Versand und minütlich neu gelesen; ungültige Adressen werden ignoriert.
+- Monitoring-Hinweis und `.env.example` angepasst. Lokal getestet (leer/gesetzt/ungültig/none); der echte Versand an FormSubmit ist ohne Internet nicht prüfbar.
