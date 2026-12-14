@@ -120,6 +120,7 @@ async function runDaily() {
     if (site.domain && !site.domain_expires_manual) { try { const v = await domainExpiry(site.domain); if (v) { dom = v; await ctx.pool.query('update monitor_sites set domain_expires=$2 where id=$1', [site.id, v]); } } catch (e) { /* Endung ohne RDAP: Datum von Hand eintragen */ } }
     await expiryAlert(site, 'ssl', ssl, 'Das SSL-Zertifikat'); await expiryAlert(site, 'domain', dom, 'Die Domain ' + (site.domain || ''));
   });
+  await require('./retention').cleanup().catch(e => console.error('Aufräumen:', clean(e.message, 120)));
   await require('./customerinfo').remindDue().catch(e => console.error('Erinnerung:', clean(e.message, 120)));
   const r = await ctx.pool.query('delete from monitor_checks where checked_at < now() - ($1 || \' days\')::interval returning id', [String(KEEP_DAYS)]);
   return { sites: sites.length, deleted: r.rows.length };
