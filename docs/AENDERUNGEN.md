@@ -468,3 +468,8 @@
 - Admin-Seite „Wissensdatenbank“ mit Filtern (Art, Kategorie, Kunde, Suche in Titel/Text/Schlagwörtern), Ansicht, Bearbeiten, „Text kopieren“. Darstellung sicher: Text wird zuerst maskiert, dann nur Absätze, Listen („- “), Zwischenüberschriften („## “), **fett** und https-Links erzeugt; Skript-Text wird nie ausgeführt.
 - Im Support-Antwortfenster gibt es „Vorlage einfügen“ (allgemeine Vorlagen und Vorlagen des jeweiligen Kunden).
 - Geprüft lokal: Sichtbarkeitsregeln, Kundentrennung, Suche, Freigabe/Löschen, Maskierung, Oberfläche Desktop/Handy; alle bisherigen Tests grün.
+
+## Nachtrag 68 – Datenschutz-Ergänzung und Löschung gelöschter Kunden (14.12.2026, lokal)
+- `datenschutz.html`: Absätze zu Support-Anfragen, Webseiten-Überwachung/Leistungsübersicht und Hilfe & Anleitungen (unter Punkt 6), Speicherdauer (Punkt 10) um Löschung dieser Daten und 90 Tage Prüfverlauf ergänzt. FormSubmit-Abschnitte unverändert.
+- Neu `server/retention.js`: Im täglichen Lauf der Admin-App werden Support-Anfragen (samt Nachrichten und Anhängen), Leistungen, überwachte Webseiten (samt Verlauf und Meldungen) und kundenbezogene Wissensartikel von Kunden gelöscht, die im Kundenbestand nicht mehr vorkommen (also nach Ablauf der 30-Tage-Frist). Allgemeine Artikel bleiben. Sicherheitsbremse: ohne lesbaren Kundenbestand wird nichts gelöscht.
+- Lokal getestet: Daten eines unbekannten Kunden entfernt, Daten eines vorhandenen Kunden und allgemeine Artikel bleiben.
