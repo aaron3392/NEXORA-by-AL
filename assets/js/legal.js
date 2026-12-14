@@ -1,8 +1,9 @@
 /* ============================================================================
-   RECHTLICHE ANGABEN – hier EINMAL ausfüllen, gilt automatisch für
-   Impressum, Datenschutzerklärung und AGB. Die Texte selbst müssen nicht
-   mehr geändert werden. Leere Pflichtfelder werden auf den Seiten als
-   [Platzhalter] markiert, bis sie ausgefüllt sind.
+   RECHTLICHE ANGABEN – gelten automatisch für Impressum, Datenschutz-
+   erklärung und AGB. Name, Adresse, Telefon, E-Mail und UID werden aus
+   dem Adminbereich (Einstellungen → Unternehmensdaten) übernommen; die
+   Werte hier sind nur Vorgaben, falls dort etwas leer ist. Leere
+   Pflichtfelder werden auf den Seiten als [Platzhalter] markiert.
    ============================================================================ */
 window.NX_LEGAL = {
     // ---- PFLICHTANGABEN (bitte ausfüllen) ----
@@ -27,22 +28,28 @@ window.NX_LEGAL = {
 };
 (function () {
     var L = window.NX_LEGAL || {};
+    /* Wert aus den Unternehmensdaten im Adminbereich (öffentlich sichtbare Einstellungen), sonst Vorgabe aus dieser Datei */
+    function val(k) {
+        var v = '';
+        try { v = String((((window.NX || {}).db || {}).settings || {})[k] || '').trim(); } catch (e) { }
+        return v || String(L[k] || '').trim();
+    }
     function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
     var labels = { owner: 'Name des Inhabers', street: 'Straße und Hausnummer', zip: 'PLZ', city: 'Ort', phone: 'Telefonnummer', email: 'E-Mail-Adresse' };
     function run() {
         var missing = {};
         document.querySelectorAll('[data-legal]').forEach(function (el) {
-            var k = el.getAttribute('data-legal'), v = (L[k] || '').trim();
+            var k = el.getAttribute('data-legal'), v = val(k);
             if (v) { el.textContent = v; el.classList.remove('ph'); if (k === 'email') { var a = document.createElement('a'); a.href = 'mailto:' + v; a.textContent = v; el.textContent = ''; el.appendChild(a); } }
             else if (!labels[k] && k !== 'country') { el.textContent = ''; }
             else { el.innerHTML = '<span class="ph">[' + esc(labels[k] || k) + ' ergänzen]</span>'; missing[k] = 1; }
         });
         document.querySelectorAll('[data-legal-opt]').forEach(function (el) {
-            if (!(L[el.getAttribute('data-legal-opt')] || '').trim()) el.hidden = true;
+            if (!val(el.getAttribute('data-legal-opt'))) el.hidden = true;
         });
         var n = Object.keys(missing).filter(function (k) { return labels[k]; });
         var note = document.getElementById('legal-missing');
-        if (note && n.length) { note.hidden = false; note.innerHTML = '<b>Hinweis für den Betreiber (verschwindet automatisch, sobald alles ausgefüllt ist):</b> Bitte in <code>assets/js/legal.js</code> noch ergänzen: ' + n.map(function (k) { return esc(labels[k]); }).join(', ') + '.'; }
+        if (note && n.length) { note.hidden = false; note.innerHTML = '<b>Hinweis für den Betreiber (verschwindet automatisch, sobald alles ausgefüllt ist):</b> Bitte im Adminbereich unter Einstellungen → Unternehmensdaten noch ergänzen: ' + n.map(function (k) { return esc(labels[k]); }).join(', ') + '.'; }
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run); else run();
 })();

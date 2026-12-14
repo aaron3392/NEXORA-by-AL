@@ -71,7 +71,7 @@
         });
         const s = document.createElement('div');
         el.appendChild(s);
-        const draw = () => { s.innerHTML = '<h2 class="sub">Support- & Wartungsanfragen</h2>' + (NX.db.support.length ? NX.table(['Datum', 'Kunde', 'Art', 'Website / Projekt', 'Betreff', 'Status'], NX.db.support.map(x => ({ id: x.id, cells: [NX.date(x.date), esc(NX.custName(x.customerId)), esc(x.type), esc(x.project === '__other' ? 'Andere Website / Allgemein' : ((NX.db.projects.find(q => q.id === x.project) || {}).name || '–')), esc(x.subject), `<select data-s="${x.id}" aria-label="Status">${sel(['Offen', 'In Bearbeitung', 'Erledigt'], x.status)}</select>`] }))) : '<div class="tw"><p class="empty">Keine Support-Anfragen.</p></div>'); };
+        const draw = () => { s.innerHTML = !NX.db.support.length ? '' : '<h2 class="sub">Ältere Support-Anfragen (vor dem neuen Support-System)</h2>' + (NX.db.support.length ? NX.table(['Datum', 'Kunde', 'Art', 'Website / Projekt', 'Betreff', 'Status'], NX.db.support.map(x => ({ id: x.id, cells: [NX.date(x.date), esc(NX.custName(x.customerId)), esc(x.type), esc(x.project === '__other' ? 'Andere Website / Allgemein' : ((NX.db.projects.find(q => q.id === x.project) || {}).name || '–')), esc(x.subject), `<select data-s="${x.id}" aria-label="Status">${sel(['Offen', 'In Bearbeitung', 'Erledigt'], x.status)}</select>`] }))) : '<div class="tw"><p class="empty">Keine Support-Anfragen.</p></div>'); };
         s.onchange = e => {
             const x = NX.db.support.find(y => y.id === e.target.dataset.s);
             if (x) {
@@ -252,7 +252,7 @@
                     const target = NX.cust(c.id);
                     target.pwHash = null;
                     target.resetPending = true;
-                    target.resetCode = NX.genCode(); target.resetExp = Date.now() + 7 * 864e5; delete target.resetFails;
+                    target.resetCode = NX.genCode(); target.resetExp = Date.now() + 7 * 864e5; delete target.resetFails; delete target.resetFailAt;
                     NX.log(`Passwort zurückgesetzt: ${target.id}`);
                     NX.toast('Passwort zurückgesetzt.');
                     m.close();
@@ -543,18 +543,18 @@
         role: 'admin', title: 'Administration',
         allow: id => {
             const A = NX.db.auth; if (!A || A.role !== 'employee') return true;
-            const area = id === 'dashboard' ? '' : id === 'backup' ? '-' : id === 'user' ? 'kunden' : id === 'webseiteneinstellungen' || id === 'einstellungen' ? 'einstellungen' : /^verrechnung/.test(id) ? 'verrechnung' : /^finanzen/.test(id) ? 'finanzen' : /^zeit/.test(id) ? 'zeiterfassung' : id;
+            const area = id === 'dashboard' ? '' : id === 'backup' ? '-' : id === 'user' ? 'kunden' : id === 'support' || id === 'wissen' ? 'projekte' : id === 'webseiteneinstellungen' || id === 'einstellungen' ? 'einstellungen' : /^verrechnung/.test(id) ? 'verrechnung' : /^finanzen/.test(id) ? 'finanzen' : /^zeit/.test(id) ? 'zeiterfassung' : id;
             return !area || (area !== '-' && (A.perms || []).includes(area));
         },
         nav: [
-            ['dashboard', 'Dashboard'], ['kalender', 'Kalender'], ['anfragen', 'Anfragen'], ['projekte', 'Projekte'],
+            ['dashboard', 'Dashboard'], ['kalender', 'Kalender'], ['anfragen', 'Anfragen'], ['support', 'Support'], ['projekte', 'Projekte'], ['monitoring', 'Monitoring'], ['kundenuebersicht', 'Kundenübersicht'], ['wissen', 'Wissensdatenbank'],
             { id: 'verrechnung-menu', label: 'Verrechnung', children: [['verrechnung-angebote', 'Angebote'], ['verrechnung-rechnungen', 'Rechnungen'], ['verrechnung-mahnungen', 'Erinnerungen & Mahnungen'], ['verrechnung-vertraege', 'Monatliche Verträge']] },
             { id: 'buchhaltung-menu', label: 'Buchhaltung', children: [['buchhaltung', 'Buchhaltungs-Dashboard']] },
             { id: 'finanzen-menu', label: 'Finanzen', children: [['finanzen-uebersicht', 'Finanzübersicht'], ['finanzen-zeiten', 'Zeiten abrechnen']] },
             { id: 'zeiterfassung-menu', label: 'Zeiterfassung', children: [['zeit-eintraege', 'Zeiterfassung'], ['zeit-uebersicht', 'Übersicht']] }, ['user', 'Userverwaltung'], ['webseiteneinstellungen', 'Website-Einstellungen'], ['einstellungen', 'Einstellungen'], ['backup', 'Backup']
         ],
         views: {
-            buchhaltung: NX.bookkeeping.render, dashboard, anfragen, projekte, user, angebote: NX.bill.offersView, rechnungen: NX.bill.invoicesView, mahnungen: NX.bill.remindersView,
+            buchhaltung: NX.bookkeeping.render, monitoring: NX.monitoring.view, support: NX.supportAdmin.view, kundenuebersicht: NX.customersAdmin.view, wissen: NX.kbAdmin.view, dashboard, anfragen, projekte, user, angebote: NX.bill.offersView, rechnungen: NX.bill.invoicesView, mahnungen: NX.bill.remindersView,
             'verrechnung-angebote': NX.financeViews.angebote, 'verrechnung-rechnungen': NX.financeViews.rechnungen, 'verrechnung-mahnungen': NX.financeViews.mahnungen, 'verrechnung-vertraege': NX.financeViews.vertraege,
             'finanzen-uebersicht': NX.financeViews.uebersicht, 'finanzen-zeiten': NX.financeViews.zeiten,
             'zeit-eintraege': NX.timeViews.eintraege, 'zeit-uebersicht': NX.timeViews.uebersicht, webseiteneinstellungen, einstellungen, backup,

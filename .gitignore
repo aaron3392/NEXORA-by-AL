@@ -1,2 +1,12 @@
 ample-app/
 nexora-ample.tar.gz
+
+# Geheimnisse und Exporte nie in das Repo
+.env
+.env.*
+!.env.example
+backups/
+*.age
+*.dump
+age-key*.txt
+key.txt

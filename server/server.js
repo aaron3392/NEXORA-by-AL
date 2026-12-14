@@ -1,27 +1,46 @@
 'use strict';
 /* NEXORA by AL – Server. Speichert die Daten in Postgres (Tabelle kv), prüft Anmeldungen serverseitig
    und liefert je nach Rolle (Admin / Kunde / Besucher) nur die erlaubten Daten. Die Webseite selbst liegt in ./public. */
-const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), zlib = require('zlib');
 const { Pool } = require('pg');
 const automation = require('./automation');
+const monitoring = require('./monitoring');
+const support = require('./support');
+const customerinfo = require('./customerinfo');
+const kb = require('./kb');
 const PORT = process.env.PORT || 3000, ROOT = path.join(__dirname, 'public'), DBKEY = 'nx_db_v1', SESSION_MS = 8 * 36e5;
 /* Betriebsart: "public" (Webseite + Kundenportal, ohne Admin), "admin" (nur Administration) oder "all" (alles in einer App). Beide Apps teilen sich dieselbe Datenbank. */
 const MODE = ['public', 'admin'].includes(process.env.NX_MODE) ? process.env.NX_MODE : 'all', PUBLIC_URL = String(process.env.NX_PUBLIC_URL || '').replace(/\/$/, '');
 const ADMIN_KV = /^(nx_accounting_v1|nexora_cal_reminders)$/, STAT_KV = /^nexora_stat_(visits|logins)$/;
 
 let pool;
-function mkPool(ssl) { return new Pool({ connectionString: process.env.DATABASE_URL, ssl: ssl ? { rejectUnauthorized: false } : false, max: 5 }); }
+/* DATABASE_SSL: "auto" (Standard: erst ohne, dann mit TLS probieren), "require" (nur TLS), "disable" (ohne TLS); "verify" = TLS mit Zertifikatsprüfung */
+const DB_SSL = String(process.env.DATABASE_SSL || 'auto').toLowerCase();
+function mkPool(ssl) { return new Pool({ connectionString: process.env.DATABASE_URL, ssl: ssl ? { rejectUnauthorized: DB_SSL === 'verify' } : false, max: 5 }); }
+/* Migrationen aus server/migrations/*.sql der Reihe nach ausführen (jede Datei einmal; Sperre, damit die zwei Apps nicht gleichzeitig starten) */
+async function runMigrations() {
+  const dir = path.join(__dirname, 'migrations');
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /^\d+_.+\.sql$/.test(f)).sort() : [];
+  const cl = await pool.connect();
+  try {
+    await cl.query('select pg_advisory_lock(7351002)');
+    await cl.query('create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())');
+    const done = new Set(String(((await cl.query("select coalesce(string_agg(name, ','), '') as n from schema_migrations")).rows[0] || {}).n || '').split(',').filter(Boolean));
+    for (const f of files) {
+      if (done.has(f)) continue;
+      await cl.query('begin');
+      try { await cl.query(fs.readFileSync(path.join(dir, f), 'utf8')); await cl.query('insert into schema_migrations(name) values($1)', [f]); await cl.query('commit'); console.log('Migration angewendet:', f); }
+      catch (e) { await cl.query('rollback').catch(() => { }); throw new Error('Migration ' + f + ' fehlgeschlagen: ' + e.message); }
+    }
+  } finally { try { await cl.query('select pg_advisory_unlock(7351002)'); } catch (e) { } cl.release(); }
+}
 async function initDb() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL fehlt');
-  for (const ssl of [false, true]) {
+  for (const ssl of (DB_SSL === 'disable' ? [false] : DB_SSL === 'auto' ? [false, true] : [true])) {
     try { pool = mkPool(ssl); await pool.query('select 1'); break; }
-    catch (e) { if (ssl) throw e; try { await pool.end(); } catch (x) { } }
+    catch (e) { if (ssl || DB_SSL !== 'auto') throw e; try { await pool.end(); } catch (x) { } }
   }
-  await pool.query('create table if not exists kv (key text primary key, value jsonb not null, rev bigint not null default 1, updated_at timestamptz not null default now())');
-  await pool.query('create table if not exists sessions (token text primary key, role text not null, uid text not null, exp bigint not null)');
-  await pool.query('alter table sessions add column if not exists ph text');
-  await pool.query('create table if not exists backups (id bigserial primary key, created_at timestamptz not null default now(), kind text not null, data jsonb not null)');
-  await pool.query('create table if not exists files (id text primary key, owner text not null, name text not null, mime text not null, size integer not null, data bytea not null, created_at timestamptz not null default now(), uploaded_by text)');
+  await runMigrations();
 }
 async function kvGet(k) { const r = await pool.query('select value, rev from kv where key=$1', [k]); return r.rows[0] || null; }
 async function kvPut(k, v) { const r = await pool.query('insert into kv(key,value,rev) values($1,$2,1) on conflict(key) do update set value=excluded.value, rev=kv.rev+1, updated_at=now() returning rev', [k, JSON.stringify(v)]); return Number(r.rows[0].rev); }
@@ -61,6 +80,11 @@ const adminName = a => String(a.user).toLowerCase();
 /* ---------- Hilfsfunktionen ---------- */
 const clone = o => JSON.parse(JSON.stringify(o));
 const isArr = Array.isArray, isObj = o => o && typeof o === 'object' && !isArr(o);
+/* Größenbegrenzung für Daten, die Anonyme oder Kunden schreiben dürfen (Texte, Felderanzahl, Tiefe) */
+function clip(v, d) { d = d || 0; if (typeof v === 'string') return v.slice(0, 4000); if (typeof v === 'number') return Number.isFinite(v) ? v : 0; if (typeof v === 'boolean' || v === null) return v; if (d > 5) return null;
+  if (isArr(v)) return v.slice(0, 100).map(x => clip(x, d + 1)); if (isObj(v)) { const o = {}; Object.keys(v).slice(0, 60).forEach(k => { if (k.length <= 60) o[k] = clip(v[k], d + 1); }); return o; } return null; }
+/* Anfragen müssen immer die Pflichtfelder als Text tragen, sonst bricht die Anzeige im Admin (z. B. Sortierung nach Datum) */
+function normInq(i) { const o = clip(i); ['first', 'last', 'email', 'phone', 'subject', 'message', 'status'].forEach(k => { if (typeof o[k] !== 'string') o[k] = k === 'status' ? 'Neu' : ''; }); if (typeof o.date !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(o.date)) o.date = new Date().toISOString().slice(0, 10); return o; }
 const safeEq = (a, b) => { a = Buffer.from(String(a)); b = Buffer.from(String(b)); return a.length === b.length && crypto.timingSafeEqual(a, b); };
 function readBody(req, max = 12e6) {
   return new Promise((ok, no) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > max) { no(Object.assign(new Error('zu groß'), { code: 413 })); req.destroy(); } else ch.push(c); }); req.on('end', () => { try { ok(ch.length ? JSON.parse(Buffer.concat(ch).toString('utf8')) : {}); } catch (e) { no(Object.assign(new Error('JSON ungültig'), { code: 400 })); } }); req.on('error', no); });
@@ -74,8 +98,18 @@ function send(res, code, obj, extra) { const b = JSON.stringify(obj); res.writeH
 const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(s => s.trim().split('=')).filter(a => a[0]).map(a => [a[0], decodeURIComponent(a.slice(1).join('='))]));
 const ipOf = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').pop().trim();
 const hits = new Map();
+const DUMMY_PW = secure('x'.repeat(64));   /* gleiche Rechenzeit bei unbekannten Konten */
 function limited(key, max, ms) { const n = Date.now(), a = (hits.get(key) || []).filter(t => n - t < ms); hits.set(key, a); return a.length >= max; }
-function hit(key) { const a = hits.get(key) || []; a.push(Date.now()); hits.set(key, a); }
+function hit(key) { const t = Date.now(), a = hits.get(key) || []; a.push(t); hits.set(key, a); pool.query('insert into rl(key,t) values($1,$2)', [key, t]).catch(() => { }); }
+function unhit(key) { const a = hits.get(key); if (a && a.length) { const t = a.pop(); pool.query('delete from rl where ctid in (select ctid from rl where key=$1 and t=$2 limit 1)', [key, t]).catch(() => { }); } }
+/* Zähler liegen auch in der Datenbank: bleiben nach Neustart erhalten und gelten für beide Apps */
+async function syncHits() {
+  const n = Date.now(); await pool.query('delete from rl where t < $1', [n - 36e5]);
+  const r = await pool.query("select coalesce(json_agg(json_build_array(key, t))::text, '[]') as j from rl"), m = new Map();
+  JSON.parse((r.rows[0] || {}).j || '[]').forEach(([k, ts]) => { const a = m.get(k) || []; a.push(Number(ts)); m.set(k, a); });
+  hits.forEach((a, k) => { const f = a.filter(t => n - t < 2e4); if (f.length) { const b = m.get(k) || []; f.forEach(t => { if (!b.includes(t)) b.push(t); }); m.set(k, b); } });
+  hits.clear(); m.forEach((a, k) => hits.set(k, a));
+}
 setInterval(() => { const n = Date.now(); hits.forEach((a, k) => { const f = a.filter(t => n - t < 36e5); f.length ? hits.set(k, f) : hits.delete(k); }); }, 6e5).unref();
 
 async function session(req) {
@@ -88,6 +122,10 @@ async function session(req) {
     if (!a || a.status === 'gesperrt') return { role: 'none' };
     const role = a.role === 'employee' ? 'employee' : 'admin';
     return { role, uid: a.user, name: a.name || '', token: t, ph: s.ph || '', perms: role === 'employee' ? cleanPerms(a.perms) : null };
+  }
+  if (s.role === 'customer') {   /* Konto muss existieren und aktiv sein (Sperre/Löschung beendet die Sitzung sofort) */
+    const row = await kvGet(DBKEY), c = row && (row.value.customers || []).find(x => x.id === s.uid);
+    if (!c || c.status === 'gesperrt' || c.status === 'inaktiv' || c.status === 'geloescht' || c.role === 'Mitarbeiter') { pool.query('delete from sessions where token=$1', [t]).catch(() => { }); return { role: 'none' }; }
   }
   return { role: s.role, uid: s.uid, token: t, ph: s.ph || '' };
 }
@@ -112,7 +150,7 @@ function publicView(db) {
 function customerView(db, id) {
   const v = publicView(db), mine = x => x && x.customerId === id;
   v.settings = pick(db.settings || {}, CUSTOMER_SETTINGS);
-  v.customers = (db.customers || []).filter(c => c.id === id).map(c => { const x = Object.assign({}, c); delete x.resetCode; delete x.resetExp; delete x.resetFails; return x; });
+  v.customers = (db.customers || []).filter(c => c.id === id).map(c => { const x = Object.assign({}, c); delete x.resetCode; delete x.resetExp; delete x.resetFails; delete x.resetFailAt; return x; });
   ['projects', 'projectArchive', 'offers', 'invoices', 'reminders', 'support', 'subscriptions'].forEach(k => { if (isArr(db[k])) v[k] = db[k].filter(mine); });
   v.time = [];   /* interne Zeiteinträge sind nie für Kunden sichtbar */
   v.offers = (v.offers || []).filter(o => o.status !== 'Entwurf');   /* Entwürfe sieht der Kunde nie (auch nicht über die Schnittstelle) */
@@ -127,7 +165,7 @@ function employeeView(db, s) {
   perms.forEach(p => { (AREAS[p] ? AREAS[p].r : []).forEach(k => ro.add(k)); });
   if (perms.some(p => p !== 'einstellungen')) ro.add('customers');
   ro.forEach(k => { if (db[k] !== undefined) v[k] = clone(db[k]); });
-  v.customers = (v.customers || []).map(c => { const x = Object.assign({}, c); delete x.pwHash; delete x.resetCode; delete x.resetExp; delete x.resetFails; return x; });
+  v.customers = (v.customers || []).map(c => { const x = Object.assign({}, c); delete x.pwHash; delete x.resetCode; delete x.resetExp; delete x.resetFails; delete x.resetFailAt; return x; });
   v.auth = { user: s.uid, name: s.name || '', hash: s.ph || '', role: 'employee', perms, publicUrl: PUBLIC_URL };
   return v;
 }
@@ -146,12 +184,20 @@ async function kvFor(s) {
 /* ---------- Schreiben ---------- */
 function appendNew(out, key, add, max) { const have = isArr(out[key]) ? out[key] : (out[key] = []); const mx = have.reduce((m, x) => Math.max(m, Number(x && x.t) || 0), 0); const fresh = (isArr(add) ? add : []).filter(x => x && Number(x.t) > mx).slice(0, 20); if (fresh.length) { out[key] = fresh.concat(have).slice(0, max || 100); } }
 function nextFreeId(list, wanted, prefix) { const ids = new Set(list.map(x => x.id)); if (wanted && !ids.has(wanted)) return wanted; let n = list.length + 1, p = prefix || 'A'; while (ids.has(p + '-' + (1000 + n))) n++; return p + '-' + (1000 + n); }
+/* Felder, die ein Kunde selbst ändern darf (E-Mail, Rolle, interne Felder nur durch den Admin) */
+const PROFILE_F = ['first', 'last', 'phone', 'street', 'no', 'zip', 'city', 'country'];
+const LIFE_F = ['statusBefore', 'archivedBy', 'archivedAt', 'deletionRequestedAt', 'deletedAt', 'restoreUntil', 'deletionEmailStatus'];
 function mergeCustomer(S, C, uid, ph) {
   const out = clone(S), sc = (out.customers || []).find(c => c.id === uid), cc = (C.customers || []).find(c => c.id === uid);
-  if (sc && cc) { const keep = { id: sc.id, role: sc.role }, st = sc.status, oldPw = sc.pwHash; Object.assign(sc, cc, keep); sc.pwHash = (cc.pwHash && cc.pwHash !== ph) ? secure(cc.pwHash) : oldPw; if (cc.status !== 'aktiv' && cc.status !== 'loeschung_vorgemerkt') sc.status = st; if (st === 'gesperrt' || st === 'inaktiv') sc.status = st; }
+  if (sc && cc) { const st = sc.status, oldPw = sc.pwHash;
+    PROFILE_F.forEach(k => { if (typeof cc[k] === 'string') sc[k] = cc[k].slice(0, 120); });
+    LIFE_F.forEach(k => { if (cc[k] === undefined) delete sc[k]; else if (typeof cc[k] === 'number' || typeof cc[k] === 'string') sc[k] = typeof cc[k] === 'string' ? cc[k].slice(0, 120) : cc[k]; });
+    sc.pwHash = (cc.pwHash && cc.pwHash !== ph && typeof cc.pwOld === 'string' && verifyPw(oldPw, cc.pwOld)) ? secure(cc.pwHash) : oldPw; if (cc.status !== 'aktiv' && cc.status !== 'loeschung_vorgemerkt') sc.status = st; if (st === 'gesperrt' || st === 'inaktiv') sc.status = st; }
   const mine = x => x && x.customerId === uid;
-  ['support'].forEach(k => { if (isArr(C[k])) { const others = (out[k] || []).filter(x => !mine(x)); out[k] = others.concat(C[k].filter(mine).map(x => Object.assign({}, x, { customerId: uid }))); } });
-  if (isArr(C.inquiries)) { const others = (out.inquiries || []).filter(x => !mine(x)); const own = C.inquiries.filter(mine); const add = []; own.forEach(i => { const all = others.concat(add); add.push(Object.assign({}, i, { id: all.some(x => x.id === i.id && !(S.inquiries || []).some(y => y.id === i.id && mine(y))) ? nextFreeId(all, '', 'A') : i.id, customerId: uid })); }); out.inquiries = others.concat(add); }
+  if (isArr(C.support)) { const have = out.support = out.support || []; const known = new Set(have.map(x => x.id)); let n = 0;
+    C.support.filter(x => x && mine(x) && typeof x.id === 'string' && !known.has(x.id) && n < 10).forEach(x => { n++; have.push({ id: x.id.slice(0, 40), customerId: uid, project: String(x.project || '').slice(0, 60), type: x.type === 'Wartung' ? 'Wartung' : 'Support', subject: String(x.subject || '').slice(0, 200), message: String(x.message || '').slice(0, 4000), status: 'Offen', date: String(x.date || '').slice(0, 10) }); }); }
+  if (isArr(C.inquiries)) { const list = out.inquiries = out.inquiries || []; const own = new Set(list.filter(mine).map(x => x.id)); let n = 0;
+    C.inquiries.filter(x => x && mine(x) && x.id && !own.has(x.id) && n < 10).forEach(i => { n++; const id = list.some(x => x.id === i.id) ? nextFreeId(list, '', 'A') : String(i.id).slice(0, 40); list.push(Object.assign(normInq(i), { id, customerId: uid })); }); }
   /* Entscheidung des Kunden zu Angeboten/Kostenvoranschlägen (annehmen oder mit Begründung ablehnen) und Zahlungsmeldung zu Rechnungen */
   if (isArr(C.offers)) C.offers.filter(mine).forEach(co => {
     const so = (out.offers || []).find(x => x.id === co.id && mine(x)); if (!so || so.status !== 'Versendet' || !isObj(co.decision)) return;
@@ -172,21 +218,27 @@ function mergeCustomer(S, C, uid, ph) {
     si.objection = { at: Date.now(), reason };
   });
   const myProjects = new Set((out.projects || []).concat(out.projectArchive || []).filter(mine).map(p => p.id));
-  if (isArr(C.reviews)) { const others = (out.reviews || []).filter(r => !myProjects.has(r.projectId)); out.reviews = others.concat(C.reviews.filter(r => myProjects.has(r.projectId))); }
-  if (isObj(C.chat) && isArr(C.chat[uid])) { out.chat = out.chat || {}; out.chat[uid] = C.chat[uid].slice(-500); }
-  appendNew(out, 'activity', C.activity, 60); appendNew(out, 'mails', C.mails, 100);
+  if (isArr(C.reviews)) { const others = (out.reviews || []).filter(r => !myProjects.has(r.projectId)); out.reviews = others.concat(C.reviews.filter(r => r && myProjects.has(r.projectId)).slice(0, 50).map(r => clip(r))); }
+  if (isObj(C.chat) && isArr(C.chat[uid])) {
+    out.chat = out.chat || {}; const have = out.chat[uid] = isArr(out.chat[uid]) ? out.chat[uid] : [], inc = C.chat[uid], now = Date.now();
+    have.forEach(m => { if (m && m.from === 'team' && !m.r && inc.some(x => x && x.from === 'team' && x.t === m.t && x.r === true)) m.r = true; });   /* nur "gelesen" darf der Kunde setzen */
+    const mx = have.filter(m => m && m.from === 'me').reduce((a, m) => Math.max(a, Number(m.t) || 0), 0);
+    inc.filter(x => x && x.from === 'me' && Number(x.t) > mx && typeof x.text === 'string' && x.text.trim()).slice(0, 20).forEach(x => have.push({ from: 'me', text: x.text.slice(0, 2000), t: Math.min(Number(x.t), now + 6e4), r: true }));
+    if (have.length > 500) have.splice(0, have.length - 500);
+  }
+  appendNew(out, 'activity', clip(C.activity), 60); appendNew(out, 'mails', clip(C.mails), 100);
   return out;
 }
 function mergePublic(S, C, ip) {
   const out = clone(S);
   (C.customers || []).forEach(c => {
     if (!c || !c.id || !c.email) return;
-    const ex = (out.customers || []).find(x => x.id === c.id);
-    if (!ex) { if ((out.customers || []).some(x => String(x.email).toLowerCase() === String(c.email).toLowerCase())) return; if (limited('reg:' + ip, 5, 36e5)) return; hit('reg:' + ip); out.customers.push(Object.assign({}, c, { role: 'Kunde', status: 'aktiv', resetPending: false }, c.pwHash ? { pwHash: secure(c.pwHash) } : {})); delete out.customers[out.customers.length - 1].resetCode; delete out.customers[out.customers.length - 1].resetExp; delete out.customers[out.customers.length - 1].resetFails; }
+    {   /* Die öffentliche Ansicht kennt keine Kunden: eine vom Browser vergebene Kundennummer kann daher schon belegt sein – dann vergibt der Server eine freie. */
+      if ((out.customers || []).some(x => String(x.email).toLowerCase() === String(c.email).toLowerCase())) return; if (limited('reg:' + ip, 5, 36e5)) return; hit('reg:' + ip); const nc = {}; ['id', 'first', 'last', 'email', 'phone', 'street', 'no', 'zip', 'city', 'country', 'created'].forEach(k => { nc[k] = typeof c[k] === 'string' ? c[k].slice(0, 120) : ''; }); if (!nc.id || (out.customers || []).some(x => x.id === nc.id)) nc.id = nextFreeId(out.customers || [], '', 'K'); out.customers.push(Object.assign(nc, { role: 'Kunde', status: 'aktiv', resetPending: false }, typeof c.pwHash === 'string' && c.pwHash ? { pwHash: secure(c.pwHash) } : {})); }
   });
   const known = new Set((out.inquiries || []).map(i => i.id));
-  (C.inquiries || []).filter(i => i && i.subject && !known.has(i.id) && i.first && i.email).slice(0, 3).forEach(i => { if (limited('inq:' + ip, 20, 36e5)) return; hit('inq:' + ip); out.inquiries.push(Object.assign({}, i, { customerId: i.customerId && (out.customers || []).some(c => c.id === i.customerId) ? '' : (i.customerId || '') })); });
-  appendNew(out, 'activity', C.activity, 60); appendNew(out, 'mails', C.mails, 100);
+  (C.inquiries || []).filter(i => i && i.subject && !known.has(i.id) && i.first && i.email).slice(0, 3).forEach(i => { if (limited('inq:' + ip, 20, 36e5)) return; hit('inq:' + ip); out.inquiries.push(Object.assign(normInq(i), { customerId: i.customerId && (out.customers || []).some(c => c.id === i.customerId) ? '' : (i.customerId || '') })); });
+  appendNew(out, 'activity', clip(C.activity), 60);
   return out;
 }
 /* Neue Datensätze (Kunden, Anfragen, Support, Rechnungen …) tragen die Revision, in der sie entstanden sind (_r). So kann ein veralteter Admin-Stand sie nicht versehentlich löschen. */
@@ -271,16 +323,20 @@ async function api(req, res, url) {
   const p = url.pathname;
   if (req.method === 'GET' && p === '/api/health') return send(res, 200, { ok: true });
   if (!pool) return send(res, 503, { error: 'Datenbank startet noch' });
-  if (MODE === 'public' && /^\/api\/(admins|backups|automation|setup)(\/|$)/.test(p)) return send(res, 404, { error: 'Unbekannt' });
+  if (MODE === 'public' && /^\/api\/(admins|backups|automation|setup|monitor|service)(\/|$)/.test(p)) return send(res, 404, { error: 'Unbekannt' });
   if (MODE === 'public' && /^\/api\/kv\/nx_accounting_v1|^\/api\/kv\/nexora_cal_reminders/.test(p)) return send(res, 404, { error: 'Unbekannt' });
   const ip = ipOf(req), s = await session(req);
+  if (p === '/api/service' || p.startsWith('/api/service/')) { try { return await customerinfo.handle(req, res, url, s); } catch (e) { console.error('Kundenübersicht:', e.message); return send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: 'Fehler' }); } }
+  if (p.startsWith('/api/kb/')) { try { return await kb.handle(req, res, url, s); } catch (e) { console.error('Wissen:', e.message); return send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: 'Fehler' }); } }
+  if (p.startsWith('/api/support/')) { try { return await support.handle(req, res, url, s); } catch (e) { console.error('Support:', e.message); return send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: e.code === 413 ? 'Datei oder Eingabe zu groß' : 'Fehler' }); } }
+  if (p.startsWith('/api/monitor/')) { try { return await monitoring.handle(req, res, url, s); } catch (e) { console.error('Monitoring:', e.message); return send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: 'Fehler' }); } }
   if (req.method === 'GET' && p === '/api/db') {
     const needsSetup = (await getAdmins()).length === 0, row = await kvGet(DBKEY); if (row) lazyHousekeeping(); if (!row) return send(res, 200, { api: 'nexora', role: s.role, empty: true, rev: 0, needsSetup });
     return send(res, 200, { api: 'nexora', role: s.role, rev: Number(row.rev), needsSetup, db: await viewFor(s, row.value), kv: await kvFor(s) });
   }
   if (req.method === 'GET' && p === '/api/rev') { const row = await kvGet(DBKEY); return send(res, 200, { rev: row ? Number(row.rev) : 0, role: s.role }); }
-  if (req.method === 'PUT' && p === '/api/db') return await withLock(async () => {
-    const b = await readBody(req), C = b.db; if (!isObj(C)) return send(res, 400, { error: 'Daten fehlen' });
+  if (req.method === 'PUT' && p === '/api/db') { const b = await readBody(req, s.role === 'admin' || s.role === 'employee' ? 12e6 : s.role === 'customer' ? 3e6 : 1e6); return await withLock(async () => {
+    const C = b.db; if (!isObj(C)) return send(res, 400, { error: 'Daten fehlen' });
     const row = await kvGet(DBKEY);
     if (!row) { if (!isArr(C.customers)) return send(res, 400, { error: 'Ungültige Startdaten' }); return send(res, 200, { ok: true, rev: await kvPut(DBKEY, stripCustomerData(C)) }); }
     if (MODE === 'admin' && !isStaff(s)) return send(res, 403, { error: 'Nur Administratoren.' });
@@ -299,16 +355,16 @@ async function api(req, res, url) {
       (cand.customers || []).forEach(c => { const sc = (S.customers || []).find(x => x.id === c.id); if (sc) { if (sc.pwHash) c.pwHash = sc.pwHash; if (!wk.has('customers')) Object.assign(c, sc); } else if (c.pwHash && !isSecured(c.pwHash)) c.pwHash = secure(c.pwHash); });
       out = Number(b.base) === Number(row.rev) ? cand : mergeAdmin(S, cand, Number(b.base) || 0); delete out.auth;
     }
-    else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); if (me && cc && cc.pwHash && cc.pwHash !== s.ph) await pool.query('update sessions set ph=$1 where token=$2', [cc.pwHash, s.token]); }
+    else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); const was = (S.customers || []).find(c => c.id === s.uid); if (me && was && me.pwHash !== was.pwHash) { await pool.query('update sessions set ph=$1 where token=$2', [cc.pwHash, s.token]); await pool.query('delete from sessions where role=$1 and uid=$2 and token<>$3', ['customer', s.uid, s.token]); } }
     else out = stampNew(S, mergePublic(S, C, ip), Number(row.rev) + 1);
     return send(res, 200, { ok: true, rev: await kvPut(DBKEY, out) });
-  });
+  }); }
   let m = p.match(/^\/api\/kv\/([A-Za-z0-9_]+)$/);
   if (m && req.method === 'PUT') {
-    const k = m[1], b = await readBody(req);
+    const k = m[1], b = await readBody(req, ADMIN_KV.test(m[1]) ? 12e6 : 2e4);
     if (ADMIN_KV.test(k)) { if (!(s.role === 'admin' || (k === 'nx_accounting_v1' && canArea(s, 'buchhaltung')) || (k === 'nexora_cal_reminders' && canArea(s, 'kalender')))) return send(res, 403, { error: 'Nicht erlaubt' }); return send(res, 200, { ok: true, rev: await kvPut(k, b.value) }); }
     if (STAT_KV.test(k) && MODE === 'admin' && !isStaff(s)) return send(res, 403, { error: 'Nur Administratoren.' });
-    if (STAT_KV.test(k)) { const row = await kvGet(k), cur = row ? row.value : {}, nv = isObj(b.value) ? b.value : {}; Object.keys(nv).forEach(d => { if (/^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Number(nv[d]))) cur[d] = Math.max(Number(cur[d]) || 0, Math.min(Number(nv[d]), 1e7)); }); return send(res, 200, { ok: true, rev: await kvPut(k, cur) }); }
+    if (STAT_KV.test(k)) { const row = await kvGet(k), cur = row ? row.value : {}, nv = isObj(b.value) ? b.value : {}, dmin = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10), dmax = new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10); Object.keys(nv).slice(0, 20).forEach(d => { if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d >= dmin && d <= dmax && (cur[d] !== undefined || Object.keys(cur).length < 800) && Number.isFinite(Number(nv[d]))) cur[d] = Math.max(Number(cur[d]) || 0, Math.min(Number(nv[d]), 1e7)); }); return send(res, 200, { ok: true, rev: await kvPut(k, cur) }); }
     return send(res, 404, { error: 'Unbekannt' });
   }
   if (req.method === 'POST' && p === '/api/probe') {
@@ -317,7 +373,7 @@ async function api(req, res, url) {
     const b = await readBody(req, 1e4), row = await kvGet(DBKEY), em = String(b.email || '').trim().toLowerCase();
     const c = row && em ? (row.value.customers || []).find(x => String(x.email).toLowerCase() === em) : null;
     const ok = !!(c && c.resetPending && c.status === 'aktiv' && c.resetCode && Number(c.resetExp || 0) > Date.now());
-    return send(res, 200, ok ? { reset: true, id: c.id } : { reset: false });
+    return send(res, 200, ok ? { reset: true } : { reset: false });
   }
   if (req.method === 'POST' && p === '/api/activate') return await withLock(async () => {
     /* Kundenkonto aktivieren: Passwort festlegen nur mit dem vom Admin mitgeteilten Aktivierungscode */
@@ -326,19 +382,22 @@ async function api(req, res, url) {
     const db = row.value, em = String(b.email || '').trim().toLowerCase(), code = String(b.code || '').trim().toUpperCase();
     const c = em ? (db.customers || []).find(x => String(x.email).toLowerCase() === em) : null;
     const fail = () => { hit('act:' + ip); return send(res, 403, { ok: false, error: 'Der Aktivierungscode ist ungültig oder abgelaufen.' }); };
+    if (c && Number(c.resetFails || 0) >= 10 && Date.now() - Number(c.resetFailAt || 0) > 9e5) { c.resetFails = 0; delete c.resetFailAt; }   /* Sperre nach zu vielen Fehlversuchen gilt nur 15 Minuten */
     if (!c || !c.resetPending || c.status !== 'aktiv' || !c.resetCode || !code || !b.hash || String(b.hash).length < 32 || Number(c.resetExp || 0) < Date.now() || Number(c.resetFails || 0) >= 10) return fail();
-    if (!safeEq(c.resetCode, code)) { c.resetFails = Number(c.resetFails || 0) + 1; await kvPut(DBKEY, db); return fail(); }
-    c.pwHash = secure(b.hash); c.resetPending = false; delete c.resetCode; delete c.resetExp; delete c.resetFails; await kvPut(DBKEY, db);
+    if (!safeEq(c.resetCode, code)) { c.resetFails = Number(c.resetFails || 0) + 1; c.resetFailAt = Date.now(); await kvPut(DBKEY, db); return fail(); }
+    c.pwHash = secure(b.hash); c.resetPending = false; delete c.resetCode; delete c.resetExp; delete c.resetFails; delete c.resetFailAt; await kvPut(DBKEY, db);
     return startSession(req, res, { role: 'customer', uid: c.id }, b.hash, db);
   });
   if (req.method === 'POST' && p === '/api/login') {
     if (limited('login:' + ip, 10, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
+    hit('login:' + ip);   /* zählt sofort (auch bei parallelen Anfragen); ein Erfolg nimmt den Eintrag wieder zurück */
     const b = await readBody(req, 1e5), row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
     if ((MODE === 'public' && b.role === 'admin') || (MODE === 'admin' && b.role !== 'admin')) return send(res, 403, { error: 'Hier nicht möglich.' });
     const db = row.value; let sess = null;
     if (b.role === 'admin') { const a = (await getAdmins()).find(x => adminName(x) === String(b.user || '').toLowerCase()); if (a && a.status !== 'gesperrt' && verifyPw(a.pw, b.hash)) sess = { role: a.role === 'employee' ? 'employee' : 'admin', uid: a.user, name: a.name || '', perms: a.role === 'employee' ? cleanPerms(a.perms) : null }; }
     else if (b.role === 'customer') { const c = (db.customers || []).find(x => String(x.email).toLowerCase() === String(b.user || '').toLowerCase()); if (c && c.pwHash && verifyPw(c.pwHash, b.hash) && c.role !== 'Mitarbeiter') { sess = { role: 'customer', uid: c.id }; if (!isSecured(c.pwHash)) { c.pwHash = secure(b.hash); await kvPut(DBKEY, db); } } }
-    if (!sess) { hit('login:' + ip); return send(res, 401, { ok: false }); }
+    if (!sess) { const uk = 'loginu:' + String(b.role) + ':' + String(b.user || '').toLowerCase().slice(0, 100); if (limited(uk, 30, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' }); hit(uk); verifyPw(DUMMY_PW, String(b.hash || '')); return send(res, 401, { ok: false }); }
+    unhit('login:' + ip);
     return startSession(req, res, sess, b.hash, db);
   }
   if (req.method === 'POST' && p === '/api/setup') {
@@ -433,14 +492,17 @@ async function api(req, res, url) {
 
 /* ---------- Statische Dateien ---------- */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2' };
-const ADMIN_ONLY_JS = /^\/assets\/js\/(admin|admin-extras|billing|finance|time|bookkeeping|bank-import|admin-layout|live-sync|export)\.js$/;
+const ASSET_CACHE = new Map(), COMPRESSIBLE = /^\.(html|css|js|mjs|json|svg|xml|webmanifest|txt)$/;
+const ADMIN_ONLY_JS = /^\/assets\/js\/(monitoring|support-admin|customers-admin|kb-admin|admin|admin-extras|billing|finance|time|bookkeeping|bank-import|admin-layout|live-sync|export)\.js$/;
 function serve(req, res, url) {
-  let rel = decodeURIComponent(url.pathname);
+  let rel; try { rel = decodeURIComponent(url.pathname); } catch (e) { res.writeHead(400); return res.end(); }
+  rel = path.posix.normalize('/' + rel.replace(/\\/g, '/').replace(/\/{2,}/g, '/'));
+  if (url.pathname.endsWith('/') && !rel.endsWith('/')) rel += '/';
   if (rel === '/robots.txt' || rel === '/sitemap.xml') {
     const base = PUBLIC_URL || ('http://' + (req.headers.host || 'localhost'));
     const pub = MODE !== 'admin', ct = rel === '/robots.txt' ? 'text/plain; charset=utf-8' : 'application/xml; charset=utf-8';
     const body = rel === '/robots.txt' ? (pub ? 'User-agent: *\nDisallow: /admin/\nDisallow: /api/\nSitemap: ' + base + '/sitemap.xml\n' : 'User-agent: *\nDisallow: /\n')
-      : '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + (pub ? ['index', 'leistungen', 'projekte', 'ueber-uns', 'kontakt', 'anfrage', 'impressum', 'datenschutz', 'agb'].map(x => '<url><loc>' + base + (x === 'index' ? '/' : '/' + x + '.html') + '</loc></url>').join('\n') + '\n' : '') + '</urlset>\n';
+      : '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + (pub ? ['index', 'leistungen', 'projekte', 'ueber-uns', 'kontakt', 'anfrage', 'impressum', 'datenschutz', 'agb'].map(x => { let lm = ''; try { lm = '<lastmod>' + fs.statSync(path.join(ROOT, x + '.html')).mtime.toISOString().slice(0, 10) + '</lastmod>'; } catch (e) { } return '<url><loc>' + base + (x === 'index' ? '/' : '/' + x + '.html') + '</loc>' + lm + '</url>'; }).join('\n') + '\n' : '') + '</urlset>\n';
     res.writeHead(200, Object.assign({ 'Content-Type': ct, 'Cache-Control': 'no-cache' }, SEC)); return res.end(body);
   }
   if (MODE === 'public' && (rel === '/admin' || rel.startsWith('/admin/') || ADMIN_ONLY_JS.test(rel))) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Nicht gefunden'); }
@@ -449,26 +511,43 @@ function serve(req, res, url) {
     if (!(rel.startsWith('/admin/') || rel.startsWith('/assets/'))) { if (PUBLIC_URL && /\.html$|\/$/.test(rel)) { res.writeHead(302, { Location: PUBLIC_URL + rel }); return res.end(); } res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Nicht gefunden'); }
   }
   if (rel.endsWith('/')) rel += 'index.html';
-  let f = path.normalize(path.join(ROOT, rel)); if (!f.startsWith(ROOT)) { res.writeHead(403); return res.end(); }
+  let f = path.normalize(path.join(ROOT, rel)); if (f !== ROOT && !f.startsWith(ROOT + path.sep)) { res.writeHead(403); return res.end(); }
   fs.stat(f, (e, st) => {
     if (!e && st.isDirectory()) { f = path.join(f, 'index.html'); }
     fs.readFile(f, (e2, buf) => {
       if (e2) { res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end('<!doctype html><meta charset="utf-8"><title>Nicht gefunden</title><p>Seite nicht gefunden. <a href="/">Zur Startseite</a>'); }
       const ext = path.extname(f).toLowerCase();
-      res.writeHead(200, Object.assign({ 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': /\.(png|jpe?g|svg|webp|ico|woff2)$/.test(ext) ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' }, SEC, (MODE === 'admin' || rel.startsWith('/admin/') || rel === '/kundenportal.html') ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}));
+      let hostKey = '';
+      if (ext === '.html' && MODE !== 'admin' && !/[\\/]admin[\\/]/.test(f)) {   /* Canonical-Adresse, og:url und Unternehmensdaten (JSON-LD) mit der echten Domain einfügen */
+        const base = PUBLIC_URL || ('http://' + (req.headers.host || 'localhost')), name = path.basename(f), page = name === 'index.html' ? '/' : '/' + name;
+        let h = buf.toString('utf8'), add = '  <link rel="canonical" href="' + base + page + '"/>\n  <meta property="og:url" content="' + base + page + '"/>\n';
+        if (name === 'index.html') add += '  <script type="application/ld+json">' + JSON.stringify({ '@context': 'https://schema.org', '@type': 'Organization', name: 'NEXORA by AL', alternateName: 'NEXORA', url: base + '/', logo: base + '/assets/images/nexora-logo-web.png', description: 'Webdesign, Webanwendungen, Kundenportale, mobile Apps und individuelle Software.' }).replace(/</g, '\\u003c') + '</script>\n';
+        if (/<\/head>/i.test(h) && !/rel="canonical"|name="robots" content="noindex/.test(h)) { buf = Buffer.from(h.replace(/<\/head>/i, add + '</head>'), 'utf8'); hostKey = base; }
+      }
+      const key = f + ':' + buf.length + ':' + st.mtimeMs + ':' + hostKey;
+      let ent = ASSET_CACHE.get(key);
+      if (!ent) { ent = { etag: 'W/"' + crypto.createHash('sha1').update(buf).digest('hex').slice(0, 20) + '"', gz: null }; if (COMPRESSIBLE.test(ext) && buf.length > 1024) ent.gz = zlib.gzipSync(buf, { level: 9 }); if (ASSET_CACHE.size > 300) ASSET_CACHE.clear(); ASSET_CACHE.set(key, ent); }
+      const inm = req.headers['if-none-match'], useGz = ent.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+      const hdrs0 = { 'ETag': ent.etag, 'Vary': 'Accept-Encoding' };
+      if (inm && inm.split(',').some(x => x.trim() === ent.etag)) { res.writeHead(304, Object.assign(hdrs0, { 'Cache-Control': 'no-cache' }, SEC)); return res.end(); }
+      if (useGz) { hdrs0['Content-Encoding'] = 'gzip'; buf = ent.gz; }
+      res.writeHead(200, Object.assign(hdrs0, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': /\.(png|jpe?g|svg|webp|ico|woff2)$/.test(ext) ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' }, SEC, (MODE === 'admin' || rel.startsWith('/admin/') || rel === '/kundenportal.html') ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}));
       res.end(req.method === 'HEAD' ? undefined : buf);
     });
   });
 }
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
     serve(req, res, url);
-  } catch (e) { if (!res.headersSent) send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: e.code ? e.message : 'Serverfehler' }); console.error(e.message); }
-}).listen(PORT, '0.0.0.0', () => console.log('NEXORA-Server läuft auf Port ' + PORT));
+  } catch (e) { if (!res.headersSent) send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: (e.code === 413 || e.code === 400) ? e.message : 'Serverfehler' }); console.error(e.message); }
+});
+server.headersTimeout = 15000; server.requestTimeout = 120000; server.keepAliveTimeout = 5000;   /* Slow-Body/Slowloris begrenzen */
+process.on('unhandledRejection', e => console.error('Unbehandelter Fehler:', e && e.message));
+server.listen(PORT, '0.0.0.0', () => console.log('NEXORA-Server läuft auf Port ' + PORT));
 /* Einmaliges Leeren: mit der Umgebungsvariable NX_RESET_ID=<Kennung> werden beim Start alle Daten gelöscht (nur einmal je Kennung). */
 async function resetOnce() {
   const id = process.env.NX_RESET_ID; if (!id) return;
@@ -476,4 +555,4 @@ async function resetOnce() {
   await pool.query('delete from kv'); await pool.query('delete from sessions'); await kvPut('reset_marker', { id });
   console.log('Datenbank geleert (' + id + ')');
 }
-initDb().then(resetOnce).then(() => { console.log('Datenbank bereit'); housekeeping(); setInterval(housekeeping, 30 * 60 * 1000).unref(); }).catch(e => { console.error('Datenbankfehler:', e.message); });
+initDb().then(resetOnce).then(() => { console.log('Datenbank bereit'); { const sc = { pool, send, readBody, readRaw, kvGet, acquireLock, safeEq, DBKEY, limited, hit }; support.init(sc); customerinfo.init(sc); kb.init(sc); if (MODE !== 'public') { monitoring.start(sc); support.start(sc); } } syncHits().catch(() => { }); setInterval(() => syncHits().catch(() => { }), 15000).unref(); housekeeping(); setInterval(housekeeping, 30 * 60 * 1000).unref(); }).catch(e => { console.error('Datenbankfehler:', e.message); });

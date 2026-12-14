@@ -396,3 +396,75 @@
 - Erklärtexte entfernt (Backup, Archiv, Server-Sicherungen, Automatik, Bankimport, Beleg, Rechnungsformular, Ersteinrichtung, Portal: Dateien/Passwort/Löschung, leere Katalogeinträge gekürzt). Pflicht-, Rechts- und Fehlertexte bleiben.
 - Testdaten-Button steht ohne Zusatztext rechts unter den Backup-Karten; Backup-Karten volle Breite.
 - Admin: einheitliche Seitentitel, Karten, Kennzahlen-Raster, Filterleisten, Tabellen (Kopfzeilen, Abstände, Aktionsspalte), Seitenmenü-Abstände, Schnellaktionen mit fester Kachelhöhe.
+
+## Nachtrag 56 – Sicherheit, Leistung, Bedienung (Prüfpunkte A1–A5, C1–C2, D1)
+- Kundenportal: Kunden können E-Mail, Rolle und fremde Felder nicht mehr ändern (nur Name, Telefon, Adresse); Support-Tickets nur neu anlegen, Chat nur anhängen, Anfragen nur eigene neue. Kunden sehen keine fremden Anfragen mehr.
+- Größenlimits je Rolle (Admin/Mitarbeiter 12 MB, Kunde 3 MB, anonym 1 MB); Textfelder werden gekürzt. Anfrage-Daten werden serverseitig normalisiert (Datum/Status immer vorhanden).
+- Anonyme Anfragen blockieren die globale Sperre nicht mehr (Body wird vor der Sperre gelesen); Server-Timeouts gesetzt; Statistik-Schlüssel begrenzt.
+- Pfade mit doppeltem Schrägstrich/Backslash/`..` erreichen das Admin-JS in der öffentlichen App nicht mehr.
+- Registrierung: belegte Kundennummer wird serverseitig neu vergeben, das Portal übernimmt die vergebene Nummer.
+- gzip + ETag/Cache für Textdateien (CSS 133 → 29 KB); sieben ungenutzte Bilder entfernt.
+- Dialoge: Fokus wandert in den Dialog, Tab bleibt darin, beim Schließen zurück zum Auslöser.
+
+## Nachtrag 57 – Sitzungen und Anmeldung (Prüfpunkte A6–A8, A12)
+- Kunden-Sitzungen enden sofort, wenn das Konto gesperrt, inaktiv oder gelöscht wird. Nach einer Passwortänderung werden alle anderen Sitzungen des Kunden beendet.
+- Passwort ändern im Portal prüft das alte Passwort jetzt auch am Server.
+- Login-Begrenzung: Versuche zählen sofort (auch bei parallelen Anfragen), zusätzlich eine Grenze je Konto; ein Erfolg nimmt den Eintrag zurück. Unbekannte Konten kosten gleich viel Rechenzeit wie bekannte.
+- `/api/probe` gibt keine Kundennummer mehr zurück; Fehlermeldungen enthalten keine Datenbanktexte mehr.
+- Aktivierungscode: Die Sperre nach 10 Fehlversuchen gilt nur noch 15 Minuten (vorher bis zum neuen Code durch den Admin), damit Fremde einen Kunden nicht dauerhaft aussperren können.
+- Login-, Aktivierungs-, Registrierungs- und Anfrage-Zähler werden in der Datenbank gespeichert (Tabelle `rl`): sie bleiben nach einem Neustart erhalten und gelten für beide Apps.
+- Bewusst nicht geändert: A7 (Hash in der Sitzung), da dafür der Anmeldeablauf umgebaut werden müsste.
+
+## Nachtrag 58 – Suchmaschinen-Grundlagen (Prüfpunkt E)
+- Der Server fügt in jede öffentliche Seite (außer dem Kundenportal, das auf `noindex` steht) automatisch die Canonical-Adresse und `og:url` mit der echten Domain ein; auf der Startseite zusätzlich JSON-LD (Organization: Name, Adresse der Website, Logo, Kurzbeschreibung). Es werden keine Kontaktdaten erfunden.
+- Sitemap enthält `lastmod` je Seite.
+- Meta-Beschreibungen von Impressum und Projekte ausführlicher.
+
+## Nachtrag 59 – Bedienbarkeit (Prüfpunkte D2/D3)
+- Footer-Links, Rechtslinks, Filter-Chips und Portal-Reiter sind mindestens 44 px hoch; Einwilligungs-Kästchen 22 px statt 13 px.
+- Überschriftenstruktur: Footer-Überschriften sind als Ebene 2 ausgezeichnet (kein Sprung von H1 auf H4), Leistungen und Über uns haben eine unsichtbare H2 vor den Karten, die Anmeldung im Kundenportal ist als H1 ausgezeichnet.
+
+## Nachtrag 60 – Testdaten löschen vollständig
+- „Testdaten löschen“ entfernt jetzt auch alle hochgeladenen Dateien sowie Ausgaben, Bankbuchungen, Belege, Anlagen und das Änderungsprotokoll der Buchhaltung. Steuer-Einstellungen und Kategorien bleiben erhalten. Vorher wird weiter automatisch eine Sicherung angelegt.
+
+## Nachtrag 61 – Anbieter-Unabhängigkeit
+- `.env.example` mit allen Variablen (ohne Werte); `.gitignore` schließt `.env`, Exporte und Schlüssel aus. Neue Variable `DATABASE_SSL` (auto/require/verify/disable).
+- Datenbank-Aufbau als SQL-Migrationen in `server/migrations/` (001 Grundtabellen, 002 Zähler); der Server führt neue Dateien beim Start aus (Tabelle `schema_migrations`, Sperre gegen gleichzeitigen Start). Bestehende Datenbanken bleiben unverändert (alle Befehle wiederholbar). Das Build-Skript kopiert den Ordner mit.
+- `tools/backup-export.sh` (pg_dump → sofort mit age verschlüsselt → optional rclone-Upload, Aufbewahrung) und `tools/restore.sh`.
+- `UMZUG.md`: Umzugsanleitung, Speicherort-Empfehlung, Domain.
+
+## Nachtrag 62 – Bilder verkleinert (Prüfpunkt C3)
+- Hero-Hintergrund als WebP (80 KB statt 332 KB), JPG-Fallback neu gepackt (125 KB); Hero-Logo, Kopf-Symbol und Footer-Logo als WebP-Varianten über `<picture>`/`image-set` (Fallback bleibt PNG/JPG). Die Startseite lädt rund 195 KB statt rund 650 KB Bilder.
+
+## Nachtrag 63 – Rechtstexte nutzen die Unternehmensdaten aus dem Admin
+- Impressum, Datenschutzerklärung und AGB übernehmen Inhaber, Straße, PLZ, Ort, Telefon, E-Mail und UID automatisch aus Admin → Einstellungen → Unternehmensdaten. `assets/js/legal.js` gilt nur noch als Vorgabe, wenn dort etwas leer ist. Solange Pflichtangaben fehlen, bleiben die Platzhalter sichtbar; der Betreiber-Hinweis verweist auf die Einstellungen.
+
+## Nachtrag 64 – Monitoring der Kunden-Webseiten (lokal, noch nicht veröffentlicht)
+- Neue Migration `003_monitoring.sql` (Tabellen `monitor_sites`, `monitor_checks`, `monitor_alerts`; bestehende Tabellen unverändert). Nur in der Admin-App aktiv; die Public-App antwortet auf `/api/monitor/*` mit 404.
+- `server/monitoring.js`: Erreichbarkeit/Antwortzeit (HTTP-Status < 400 = online, 10 s Zeitlimit), täglich SSL-Ablauf (aus dem Zertifikat) und Domain-Ablauf (RDAP, sonst Handeintrag), Warnung nach 2 Fehlversuchen in Folge, Entwarnung bei Wiederkehr, Ablaufwarnungen bei 30 und 7 Tagen, Prüfergebnisse älter als 90 Tage werden täglich gelöscht. Nur eingetragene Adressen; private/interne Netze, fremde Ports, Zugangsdaten in der Adresse sind gesperrt.
+- Jede Webseite gehört einem Kunden (Server prüft die Kunden-ID). Läufe: `POST /api/monitor/run` und `/api/monitor/run/daily` mit Job-Token oder Admin-Sitzung, mit Sperre gegen Doppelläufe; eingebauter Zeitgeber als Rückfall (`MONITOR_INTERNAL=off` schaltet ihn ab).
+- `server/mailer.js`: Mailversand über austauschbaren Anbieter (FormSubmit, optional Brevo), nur über Umgebungsvariablen (`MAIL_PROVIDER`, `ALERT_TO`, bei Brevo `MAIL_*`); ohne Einstellung erscheinen Warnungen nur im Adminbereich. Knopf „Test-Mail senden“ auf der Monitoring-Seite (max. 5 pro Stunde). FormSubmit-Versand vom Server ist noch ungetestet (kein Internet in der Werkstatt).
+- Adminseite „Monitoring“ (nur Administratoren): Status, Antwortzeit, Verfügbarkeit 30 Tage, SSL-/Domain-Ablauf, letzte Ausfälle, offene Warnungen, Verlauf, „Jetzt prüfen“, Hinweis wenn die letzte Prüfung über 15 Minuten zurückliegt.
+- Geprüft lokal: Anlegen/Ändern/Löschen, Warnung/Entwarnung ohne Doppelmeldung, Ablaufstufen, SSL-Auslese, Token-Schutz, Sperre privater Ziele, Public-App ohne Zugriff, bisherige Regressionstests grün.
+
+## Nachtrag 65 – Support-System (lokal, noch nicht veröffentlicht)
+- Neue Migration `004_support.sql` (Tabellen `support_tickets`, `support_messages`, `support_files`; bestehende Daten und Tabellen unverändert). Die alten Support-Einträge im Kunden-JSON bleiben unberührt und erscheinen im Admin nur noch, falls welche vorhanden sind.
+- `server/support.js`: Kunde legt Anfragen an (Art Problem/Änderung/Erweiterung, Dringlichkeit, optional eigene Webseite aus dem Monitoring, Beschreibung, bis zu 3 Dateien je Nachricht, je 5 MB, PNG/JPG/WEBP/GIF/PDF mit Inhaltsprüfung, insgesamt 100 MB), sieht Status (Neu, In Arbeit, Wartet auf Kunde, Erledigt) und schreibt mit uns. Die Kunden-ID kommt immer aus der Sitzung; fremde Anfragen, Nachrichten, Dateien und Webseiten sind für andere Kunden nicht erreichbar (404). Grenzen: 5 neue Anfragen und 30 Nachrichten pro Stunde, höchstens 20 offene Anfragen.
+- Admin-Seite „Support“ (Bereich Projekte): Liste mit Filtern (Status, Art, Kunde, Suche in Betreff und Nachrichten), Antworten, Status und Dringlichkeit ändern, interne Notizen und Dateien, die der Kunde nie sieht. Antwort setzt „Neu“ auf „In Arbeit“; antwortet der Kunde auf „Wartet auf Kunde“, geht es zurück auf „In Arbeit“, bei „Erledigt“ auf „Neu“.
+- Benachrichtigung: Sammel-Mail (nur Betreff, Kunde, Art, Dringlichkeit) an den Admin, ausgelöst alle 2 Minuten in der Admin-App bzw. beim Monitoring-Lauf; ohne Mail-Einstellung nur die Markierung „Neu“ in der Liste.
+- Kundenportal: „Support & Wartung“ zeigt zusätzlich „Meine Webseiten“ mit Status aus dem Monitoring (nur die eigenen, ohne interne Notizen).
+- Geprüft lokal: Kundentrennung, interne Notizen unsichtbar, Dateiregeln, Statuslogik, Mengenbegrenzung, Benachrichtigung; Oberfläche am Desktop und Handy; alle bisherigen Regressionstests grün.
+
+## Nachtrag 66 – Kundenübersicht (lokal, noch nicht veröffentlicht)
+- Neue Migration `005_leistungen.sql` (Tabelle `customer_services`; nur neu). Keine Passwörter: gespeichert werden nur Anmelde-Adresse, Benutzername und ein Hinweis, wo die Zugangsdaten liegen (z. B. Passwort-Manager).
+- `server/customerinfo.js` (nur Administratoren, nur Admin-App): je Kunde Webseiten aus dem Monitoring, Leistungen (Webseite, Domain, Hosting, Zertifikat, Wartung, Sonstiges) mit Anbieter, Ablaufdatum, automatischer Verlängerung und optionaler Zuordnung zu einer Webseite des Kunden, offene Support-Anfragen. Übersicht aller Kunden mit Zählern, nächstem Ablauf und „Anstehende Abläufe (60 Tage)“.
+- Erinnerungen bei 30 und 7 Tagen vor Ablauf, je einmal (Mail, falls eingerichtet; sonst Anzeige in der Übersicht). Ändert sich das Datum, beginnt die Erinnerung von vorn. Läuft im täglichen Monitoring-Lauf.
+- Admin-Seite „Kundenübersicht“; Zeilenklicks der neuen Seiten funktionieren auch auf Folgeseiten der Tabellen.
+- Geprüft lokal: Zugriffsschutz, Eingabeprüfung, Kundentrennung, Zähler, Erinnerungsstufen, Oberfläche; alle bisherigen Tests grün.
+
+## Nachtrag 67 – Wissensdatenbank (lokal, noch nicht veröffentlicht)
+- Neue Migration `006_wissen.sql` (Tabelle `kb_articles`; nur neu). Artikelarten: Anleitung, Lösung (Problem/Lösung), Vorlage (Antwort-Vorlage). Mit Kategorie, Schlagwörtern, optionaler Kundenzuordnung.
+- `server/kb.js`: Administratoren und Mitarbeiter mit Bereich „Projekte“ lesen und bearbeiten, nur Administratoren löschen. Kunden sehen im Portal (neu: „Hilfe & Anleitungen“) nur Artikel, die freigegeben sind und allgemein sind oder zu ihnen gehören. Vorlagen sind immer intern (auch bei gesetzter Freigabe). Fremde Kundenartikel und interne Artikel liefern 404.
+- Admin-Seite „Wissensdatenbank“ mit Filtern (Art, Kategorie, Kunde, Suche in Titel/Text/Schlagwörtern), Ansicht, Bearbeiten, „Text kopieren“. Darstellung sicher: Text wird zuerst maskiert, dann nur Absätze, Listen („- “), Zwischenüberschriften („## “), **fett** und https-Links erzeugt; Skript-Text wird nie ausgeführt.
+- Im Support-Antwortfenster gibt es „Vorlage einfügen“ (allgemeine Vorlagen und Vorlagen des jeweiligen Kunden).
+- Geprüft lokal: Sichtbarkeitsregeln, Kundentrennung, Suche, Freigabe/Löschen, Maskierung, Oberfläche Desktop/Handy; alle bisherigen Tests grün.
