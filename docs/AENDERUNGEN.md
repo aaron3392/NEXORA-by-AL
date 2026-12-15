@@ -485,3 +485,8 @@
 
 ## Nachtrag 71 – Admin-Menü: neue Reihenfolge (15.12.2026, lokal)
 - `assets/js/admin.js`: Dashboard, Kalender, Anfragen, Projekte, Support, Kundenübersicht, Monitoring, Wissensdatenbank, Zeiterfassung, Verrechnung, Finanzen, Buchhaltung, Userverwaltung, Website-Einstellungen, Einstellungen, Backup.
+
+## Nachtrag 72 – Monitoring: eigene Seiten und Monitoring-Ansicht (15.12.2026, lokal)
+- Eigene Seiten (Hauptseite, Adminbereich) lassen sich ohne Kunde überwachen: reservierter Wert `intern` statt Kunden-ID (keine Migration). Auswahl „NEXORA – eigene Seite“ im Formular und Schnellknöpfe „＋ NEXORA Hauptseite / Adminbereich“ (Adresse aus `NX_PUBLIC_URL` bzw. aktueller Adresse). Eigene Seiten stehen oben; `retention.js` löscht sie nicht.
+- Neue Ansicht statt Tabelle: Statusbanner (alles erreichbar / n gestört), je Webseite eine Karte mit Status, Verfügbarkeit 30 Tage / 7 Tage / 24 Std., letzter Antwortzeit, Balkenreihe der letzten 60 Prüfungen, Antwortzeit-Verlauf, Ø/schnellste/langsamste Antwort, SSL- und Domain-Ablauf, letzter Ausfall, offene Warnungen, Verlauf/Bearbeiten.
+- `server/monitoring.js` liefert dafür zusätzliche Kennzahlen. Lokal geprüft (Desktop/Handy, Anlegen, ungültiger Kunde 404/400, tägliches Aufräumen, Regressionstest Monitoring ALL PASS).

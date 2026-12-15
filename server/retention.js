@@ -14,7 +14,7 @@ async function cleanup() {
   const out = {
     tickets: await q('delete from support_tickets where customer_id not in (select jsonb_array_elements_text($1::jsonb))'),
     services: await q('delete from customer_services where customer_id not in (select jsonb_array_elements_text($1::jsonb))'),
-    sites: await q('delete from monitor_sites where customer_id not in (select jsonb_array_elements_text($1::jsonb))'),
+    sites: await q("delete from monitor_sites where customer_id <> 'intern' and customer_id not in (select jsonb_array_elements_text($1::jsonb))"),
     articles: await q('delete from kb_articles where customer_id is not null and customer_id not in (select jsonb_array_elements_text($1::jsonb))')
   };
   const n = out.tickets + out.services + out.sites + out.articles;
