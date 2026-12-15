@@ -547,11 +547,12 @@
             return !area || (area !== '-' && (A.perms || []).includes(area));
         },
         nav: [
-            ['dashboard', 'Dashboard'], ['kalender', 'Kalender'], ['anfragen', 'Anfragen'], ['support', 'Support'], ['projekte', 'Projekte'], ['monitoring', 'Monitoring'], ['kundenuebersicht', 'Kundenübersicht'], ['wissen', 'Wissensdatenbank'],
+            ['dashboard', 'Dashboard'], ['kalender', 'Kalender'], ['anfragen', 'Anfragen'], ['projekte', 'Projekte'], ['support', 'Support'], ['kundenuebersicht', 'Kundenübersicht'], ['monitoring', 'Monitoring'], ['wissen', 'Wissensdatenbank'],
+            { id: 'zeiterfassung-menu', label: 'Zeiterfassung', children: [['zeit-eintraege', 'Zeiterfassung'], ['zeit-uebersicht', 'Übersicht']] },
             { id: 'verrechnung-menu', label: 'Verrechnung', children: [['verrechnung-angebote', 'Angebote'], ['verrechnung-rechnungen', 'Rechnungen'], ['verrechnung-mahnungen', 'Erinnerungen & Mahnungen'], ['verrechnung-vertraege', 'Monatliche Verträge']] },
-            { id: 'buchhaltung-menu', label: 'Buchhaltung', children: [['buchhaltung', 'Buchhaltungs-Dashboard']] },
             { id: 'finanzen-menu', label: 'Finanzen', children: [['finanzen-uebersicht', 'Finanzübersicht'], ['finanzen-zeiten', 'Zeiten abrechnen']] },
-            { id: 'zeiterfassung-menu', label: 'Zeiterfassung', children: [['zeit-eintraege', 'Zeiterfassung'], ['zeit-uebersicht', 'Übersicht']] }, ['user', 'Userverwaltung'], ['webseiteneinstellungen', 'Website-Einstellungen'], ['einstellungen', 'Einstellungen'], ['backup', 'Backup']
+            { id: 'buchhaltung-menu', label: 'Buchhaltung', children: [['buchhaltung', 'Buchhaltungs-Dashboard']] },
+            ['user', 'Userverwaltung'], ['webseiteneinstellungen', 'Website-Einstellungen'], ['einstellungen', 'Einstellungen'], ['backup', 'Backup']
         ],
         views: {
             buchhaltung: NX.bookkeeping.render, monitoring: NX.monitoring.view, support: NX.supportAdmin.view, kundenuebersicht: NX.customersAdmin.view, wissen: NX.kbAdmin.view, dashboard, anfragen, projekte, user, angebote: NX.bill.offersView, rechnungen: NX.bill.invoicesView, mahnungen: NX.bill.remindersView,
