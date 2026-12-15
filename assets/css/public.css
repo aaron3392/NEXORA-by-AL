@@ -334,7 +334,7 @@ body.nx-public .note { color: var(--nx-mut); background: rgba(112, 40, 232, .12)
 /* Kundenportal-Rahmen */
 body.nx-public main#main.nx-portal-main { padding: 110px 16px 60px; }
 body.nx-public main#main.nx-portal-main #root { width: 100%; }
-@media (max-width: 680px) { body.nx-public main#main.nx-portal-main { padding: 92px 10px 40px; } }
+@media (max-width: 680px) { body.nx-public main#main.nx-portal-main { padding: 92px 14px 40px; } }
 
 /* Modale Dialoge (Projektdetails u. a.) */
 body.nx-public .ov { background: rgba(3, 1, 8, .72); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
@@ -437,3 +437,54 @@ img, video, iframe { max-width: 100%; }
 .nx-chip { min-height: 44px; }
 .nx-foot-bottom { align-items: center; }
 body.nx-public .tabs .btn { min-height: 44px; }
+
+/* ---------- Kundenportal: Layout und Optik (nur Portal, Admin bleibt unberührt) ---------- */
+body.nx-public .nx-portal-main .shell { width: 100%; max-width: 1240px; margin: 0 auto; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 28px; align-items: start; min-height: 0; }
+body.nx-public .nx-portal-main .side {
+  position: sticky; top: 96px; height: auto; max-height: calc(100vh - 116px); overflow: auto; padding: 14px; border: 1px solid var(--nx-line); border-radius: 22px;
+  background: var(--nx-glass); box-shadow: 0 18px 44px rgba(0, 0, 0, .4); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+body.nx-public .nx-portal-main .side button { padding: 11px 14px; border-radius: 12px; margin-bottom: 3px; color: rgba(250, 245, 255, .8); transition: background .18s, color .18s, box-shadow .18s; }
+body.nx-public .nx-portal-main .side button:hover { background: rgba(139, 63, 225, .2); color: #fff; }
+body.nx-public .nx-portal-main .side button.on { background: linear-gradient(105deg, #7715ee, #b94bff); color: #fff; box-shadow: 0 0 18px rgba(148, 40, 255, .4); }
+body.nx-public .nx-portal-main .side button#out { margin: 10px 0 0; padding-top: 13px; border-radius: 0 0 12px 12px; border-top: 1px solid rgba(168, 85, 247, .22); color: rgba(255, 190, 190, .85); }
+body.nx-public .nx-portal-main .side button#out:hover { background: rgba(220, 60, 60, .16); color: #ffd6d6; }
+body.nx-public .nx-portal-main .cnt { padding: 0; min-width: 0; background: transparent; }
+body.nx-public .nx-portal-main .cnt > h1, body.nx-public .nx-portal-main .top h1 { font-size: 2rem; letter-spacing: -.01em; margin: 0 0 20px; }
+body.nx-public .nx-portal-main .top { margin-bottom: 20px; }
+body.nx-public .nx-portal-main .top h1 { margin: 0; }
+body.nx-public .nx-portal-main .cnt > * + * { margin-top: 20px; }
+body.nx-public .nx-portal-main .cnt > h1 + * { margin-top: 0; }
+body.nx-public .nx-portal-main .cnt .card, body.nx-public .nx-portal-main .cnt .tw {
+  background: var(--nx-glass); border: 1px solid var(--nx-line); border-radius: 22px; box-shadow: 0 14px 36px rgba(0, 0, 0, .32);
+}
+body.nx-public .nx-portal-main .cnt .card { padding: 26px 28px; }
+body.nx-public .nx-portal-main .cnt .card h2, body.nx-public .nx-portal-main .cnt .card h3 { font-size: 1.2rem; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid rgba(168, 85, 247, .2); }
+body.nx-public .nx-portal-main .cnt .card p { color: var(--nx-text); line-height: 1.65; }
+body.nx-public .nx-portal-main .cnt .formcard { max-width: none; width: 100%; }
+body.nx-public .nx-portal-main .cnt section[aria-labelledby="delete-account-title"] { border-color: rgba(230, 80, 80, .32); background: linear-gradient(160deg, rgba(60, 16, 28, .5), rgba(12, 6, 22, .72)); }
+body.nx-public .nx-portal-main .cnt section[aria-labelledby="delete-account-title"] p { margin-bottom: 18px; }
+body.nx-public .nx-portal-main .cnt .kp { gap: 16px; margin: 0; }
+body.nx-public .nx-portal-main .cnt .kpi, body.nx-public .nx-portal-main .cnt .tile { background: var(--nx-glass); border: 1px solid var(--nx-line); border-radius: 20px; padding: 20px 22px; box-shadow: 0 10px 28px rgba(0, 0, 0, .28); }
+body.nx-public .nx-portal-main .cnt .tile { color: #fff; }
+body.nx-public .nx-portal-main .cnt .tile:hover { transform: translateY(-3px); border-color: var(--nx-line-strong); box-shadow: 0 16px 36px rgba(91, 22, 150, .35); }
+body.nx-public .nx-portal-main .cnt .tile b, body.nx-public .nx-portal-main .cnt .kpi b { background: linear-gradient(120deg, #fff, #d9b5ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+body.nx-public .nx-portal-main .cnt .tile span, body.nx-public .nx-portal-main .cnt .kpi span { color: var(--nx-mut); font-weight: 500; }
+body.nx-public .nx-portal-main .cnt .tw table th { background: rgba(112, 40, 232, .16); color: #e9d9ff; font-weight: 700; text-transform: none; }
+body.nx-public .nx-portal-main .cnt .tw table td, body.nx-public .nx-portal-main .cnt .tw table th { padding: 14px 16px; border-color: rgba(168, 85, 247, .14); }
+body.nx-public .nx-portal-main .cnt .tw tbody tr:hover { background: rgba(139, 63, 225, .12); }
+body.nx-public .nx-portal-main .cnt .empty { padding: 34px 20px; text-align: center; color: var(--nx-mut); border: 1px dashed var(--nx-line); border-radius: 18px; background: rgba(8, 4, 16, .4); }
+body.nx-public .nx-portal-main .cnt .acts { margin-top: 18px; }
+body.nx-public .nx-portal-main .cnt .card > .acts:first-child { margin: 0 0 16px; padding-bottom: 12px; align-items: center; border-bottom: 1px solid rgba(168, 85, 247, .2); }
+body.nx-public .nx-portal-main .cnt .card > .acts:first-child :is(h2, h3) { margin: 0; padding: 0; border: 0; }
+
+@media (max-width: 900px) {
+  body.nx-public .nx-portal-main .shell { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  body.nx-public .nx-portal-main .side {
+    position: static; max-height: none; display: flex; flex-wrap: nowrap; gap: 6px; padding: 8px; overflow-x: auto; overflow-y: hidden; border-radius: 18px; scrollbar-width: thin;
+  }
+  body.nx-public .nx-portal-main .side button { flex: 0 0 auto; width: auto; margin: 0; padding: 10px 16px; white-space: nowrap; border-radius: 999px; }
+  body.nx-public .nx-portal-main .side button#out { margin: 0; border-top: 0; border-radius: 999px; }
+  body.nx-public .nx-portal-main .cnt > h1, body.nx-public .nx-portal-main .top h1 { font-size: 1.6rem; }
+  body.nx-public .nx-portal-main .cnt .card { padding: 20px 16px; }
+}

@@ -477,3 +477,8 @@
 ## Nachtrag 69 – Mail-Empfänger aus den Unternehmensdaten (14.12.2026, lokal)
 - `server/mailer.js`: Standardanbieter ist FormSubmit; Empfänger ist die E-Mail-Adresse aus Admin → Einstellungen → Unternehmensdaten (Feld E-Mail bzw. FormSubmit-Adresse). Keine Umgebungsvariablen mehr nötig. `ALERT_TO` und `MAIL_PROVIDER` bleiben als optionale Überschreibung (`MAIL_PROVIDER=none` schaltet Mails aus). Die Adresse wird bei jedem Versand und minütlich neu gelesen; ungültige Adressen werden ignoriert.
 - Monitoring-Hinweis und `.env.example` angepasst. Lokal getestet (leer/gesetzt/ungültig/none); der echte Versand an FormSubmit ist ohne Internet nicht prüfbar.
+
+## Nachtrag 70 – Kundenportal: Optik (15.12.2026, lokal)
+- Nur `assets/css/public.css` (Block „Kundenportal“, gilt nicht für den Admin): Navigation links als Glas-Karte mit Farbverlauf-Auswahl und abgesetztem „Abmelden“, Inhalte als Karten mit einheitlichem Abstand, Überschriften größer, Kennzahl-Kacheln und Tabellen im Seitenstil, „Konto löschen“ als dezent roter Bereich, Formulare volle Breite.
+- Handy: Navigation als waagrechte Pillen-Leiste statt hoher Spalte; Karten mit kleineren Rändern.
+- Lokal geprüft: alle Portalseiten Desktop und Handy, kein waagrechtes Scrollen, keine Konsolenfehler.
