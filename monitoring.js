@@ -76,7 +76,8 @@ async function domainExpiry(domain) {
 
 /* ---------- Meldungen ---------- */
 const SITE_COLS = 'id, customer_id, name, url, domain, note, active, domain_expires::text as domain_expires, domain_expires_manual, ssl_expires::text as ssl_expires, ssl_checked_at, fail_streak, last_ok, last_status, last_ms, last_error, last_checked_at, created_at';
-async function customerName(id) { try { const row = await ctx.kvGet(ctx.DBKEY), c = row && (row.value.customers || []).find(x => x.id === id); return c ? ([c.company, [c.first, c.last].filter(Boolean).join(' ')].filter(Boolean)[0] || id) : id; } catch (e) { return id; } }
+const INTERN = 'intern', INTERN_NAME = 'NEXORA (eigene Seiten)';
+async function customerName(id) { if (id === INTERN) return INTERN_NAME; try { const row = await ctx.kvGet(ctx.DBKEY), c = row && (row.value.customers || []).find(x => x.id === id); return c ? ([c.company, [c.first, c.last].filter(Boolean).join(' ')].filter(Boolean)[0] || id) : id; } catch (e) { return id; } }
 async function notify(alertId, subject, text) {
   if (!mailer.enabled()) return;
   try { await mailer.send(subject, text); await ctx.pool.query('update monitor_alerts set notified_at=now(), notify_error=$2 where id=$1', [alertId, '']); }
@@ -131,19 +132,31 @@ async function locked(name, ms, fn) { if (!(await ctx.acquireLock(name, ms))) re
 async function overview() {
   const sites = (await ctx.pool.query(`select ${SITE_COLS},
       (select count(*) filter (where ok) * 100.0 / nullif(count(*), 0) from monitor_checks c where c.site_id = s.id and c.checked_at > now() - interval '30 days') as uptime30,
+      (select count(*) filter (where ok) * 100.0 / nullif(count(*), 0) from monitor_checks c where c.site_id = s.id and c.checked_at > now() - interval '7 days') as uptime7,
+      (select count(*) filter (where ok) * 100.0 / nullif(count(*), 0) from monitor_checks c where c.site_id = s.id and c.checked_at > now() - interval '24 hours') as uptime1,
+      (select round(avg(ms)) from monitor_checks c where c.site_id = s.id and c.ok and c.checked_at > now() - interval '24 hours') as avg_ms1,
+      (select min(ms) from monitor_checks c where c.site_id = s.id and c.ok and c.checked_at > now() - interval '24 hours') as min_ms1,
+      (select max(ms) from monitor_checks c where c.site_id = s.id and c.ok and c.checked_at > now() - interval '24 hours') as max_ms1,
       (select count(*) from monitor_checks c where c.site_id = s.id and c.checked_at > now() - interval '30 days') as checks30
-    from monitor_sites s order by lower(name), id`)).rows;
+    from monitor_sites s order by (customer_id = '${INTERN}') desc, lower(name), id`)).rows;
   const alerts = (await ctx.pool.query('select id, site_id, kind, level, detail, opened_at, closed_at, notified_at, notify_error from monitor_alerts order by opened_at desc limit 200')).rows;
-  const names = {}; try { const row = await ctx.kvGet(ctx.DBKEY); ((row && row.value.customers) || []).forEach(c => { names[c.id] = [c.company, [c.first, c.last].filter(Boolean).join(' ')].filter(Boolean)[0] || c.id; }); } catch (e) { }
-  sites.forEach(s => { s.customer_name = names[s.customer_id] || s.customer_id; s.open_alerts = alerts.filter(a => a.site_id === s.id && !a.closed_at); s.outages = alerts.filter(a => a.site_id === s.id && a.kind === 'down').slice(0, 3); s.uptime30 = s.uptime30 == null ? null : Math.round(Number(s.uptime30) * 100) / 100; s.checks30 = Number(s.checks30); });
-  return { sites, alerts: alerts.filter(a => !a.closed_at), mail: mailer.enabled(), now: Date.now() };
+  const recent = (await ctx.pool.query('select site_id, ok, ms, checked_at from (select site_id, ok, ms, checked_at, row_number() over (partition by site_id order by checked_at desc) as rn from monitor_checks) t where rn <= 60 order by checked_at')).rows;
+  const names = {}; names[INTERN] = INTERN_NAME; try { const row = await ctx.kvGet(ctx.DBKEY); ((row && row.value.customers) || []).forEach(c => { names[c.id] = [c.company, [c.first, c.last].filter(Boolean).join(' ')].filter(Boolean)[0] || c.id; }); } catch (e) { }
+  const r2 = v => v == null ? null : Math.round(Number(v) * 100) / 100, n0 = v => v == null ? null : Number(v);
+  sites.forEach(s => {
+    s.customer_name = names[s.customer_id] || s.customer_id; s.intern = s.customer_id === INTERN;
+    s.open_alerts = alerts.filter(a => a.site_id === s.id && !a.closed_at); s.outages = alerts.filter(a => a.site_id === s.id && a.kind === 'down').slice(0, 3);
+    s.uptime30 = r2(s.uptime30); s.uptime7 = r2(s.uptime7); s.uptime1 = r2(s.uptime1); s.avg_ms1 = n0(s.avg_ms1); s.min_ms1 = n0(s.min_ms1); s.max_ms1 = n0(s.max_ms1); s.checks30 = Number(s.checks30);
+    s.recent = recent.filter(c => c.site_id === s.id).map(c => ({ ok: c.ok, ms: c.ms, at: c.checked_at }));
+  });
+  return { sites, alerts: alerts.filter(a => !a.closed_at), mail: mailer.enabled(), public_url: /^https:\/\/[^\s"'<>]+$/.test(process.env.NX_PUBLIC_URL || '') ? process.env.NX_PUBLIC_URL : '', now: Date.now() };
 }
 
 /* ---------- Eingaben ---------- */
 async function readSite(b, cur) {
   const o = {}; const name = clean(b.name, 120), url = clean(b.url, 300), domain = clean(b.domain, 120).toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''), customer = clean(b.customer_id, 60);
   if (!name) throw new Error('Name fehlt'); if (!customer) throw new Error('Kunde fehlt');
-  const row = await ctx.kvGet(ctx.DBKEY); if (!row || !(row.value.customers || []).some(c => c.id === customer)) throw new Error('Kunde unbekannt');
+  if (customer !== INTERN) { const row = await ctx.kvGet(ctx.DBKEY); if (!row || !(row.value.customers || []).some(c => c.id === customer)) throw new Error('Kunde unbekannt'); }
   await safeTarget(url);
   o.name = name; o.url = url; o.customer_id = customer; o.domain = domain; o.note = clean(b.note, 500); o.active = b.active !== false;
   const man = clean(b.domain_expires, 10); if (man && !/^\d{4}-\d{2}-\d{2}$/.test(man)) throw new Error('Datum ungültig (JJJJ-MM-TT)');
