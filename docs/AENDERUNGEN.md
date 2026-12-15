@@ -482,3 +482,6 @@
 - Nur `assets/css/public.css` (Block „Kundenportal“, gilt nicht für den Admin): Navigation links als Glas-Karte mit Farbverlauf-Auswahl und abgesetztem „Abmelden“, Inhalte als Karten mit einheitlichem Abstand, Überschriften größer, Kennzahl-Kacheln und Tabellen im Seitenstil, „Konto löschen“ als dezent roter Bereich, Formulare volle Breite.
 - Handy: Navigation als waagrechte Pillen-Leiste statt hoher Spalte; Karten mit kleineren Rändern.
 - Lokal geprüft: alle Portalseiten Desktop und Handy, kein waagrechtes Scrollen, keine Konsolenfehler.
+
+## Nachtrag 71 – Admin-Menü: neue Reihenfolge (15.12.2026, lokal)
+- `assets/js/admin.js`: Dashboard, Kalender, Anfragen, Projekte, Support, Kundenübersicht, Monitoring, Wissensdatenbank, Zeiterfassung, Verrechnung, Finanzen, Buchhaltung, Userverwaltung, Website-Einstellungen, Einstellungen, Backup.
