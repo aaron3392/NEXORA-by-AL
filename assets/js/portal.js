@@ -87,7 +87,7 @@
             f.onsubmit = NX.guard(async (e) => { e.preventDefault(); if (!NX.check(f, { code: ['req'], n1: ['req', 'pw'], n2: ['req'] }))
                 return; const x = NX.fd(f); if (x.n1 !== x.n2)
                 return setErr(f, 'n2', 'Die Passwörter stimmen nicht überein.');
-                const BE = NX.backend, h = await NX.hash(x.n1);
+                const BE = NX.backend, h = await NX.hashNew(x.n1);
                 if (BE && BE.on) { const r = await BE.activate(c.email, String(x.code || '').trim(), h); if (!r.ok) return setErr(f, 'code', r.error || 'Der Aktivierungscode ist ungültig oder abgelaufen.'); c = D.customers.find(u => String(u.email).toLowerCase() === String(c.email).toLowerCase()) || c; }
                 else { c.pwHash = h; c.resetPending = false; }
                 NX.log('Kunde setzt neues Passwort: ' + c.id);
@@ -112,7 +112,7 @@
                 const ex = D.customers.find(u => u.email.toLowerCase() === x.email.trim().toLowerCase());
                 if (ex && ex.pwHash)
                     return setErr(f, 'email', 'Diese E-Mail-Adresse ist bereits registriert.');
-                const h = await NX.hash(x.pw);
+                const h = await NX.hashNew(x.pw);
                 let c = ex;
                 if (c) {
                     c.pwHash = h;
@@ -264,7 +264,7 @@
         const f = NX.$('#profile-data', el);
         f.onsubmit = NX.guard(async (e) => { e.preventDefault(); if (!NX.check(f, { first: ['req'], last: ['req'], phone: ['req', 'phone'] })) return; const x = NX.fd(f); delete x.email; Object.keys(x).forEach(k => c[k] = x[k].trim()); NX.log('Profil aktualisiert: ' + c.id); NX.toast('Profil gespeichert.'); });
         const pf = NX.$('#profile-password', el);
-        pf.onsubmit = NX.guard(async e => { e.preventDefault(); const err = NX.$('#pw-error', pf); err.textContent = ''; if (!NX.check(pf, { current: ['req'], newpw: ['req', 'pw'], confirm: ['req'] })) return; const x = NX.fd(pf); if (await NX.hash(x.current) !== c.pwHash) { err.textContent = 'Das aktuelle Passwort ist nicht korrekt.'; return; } if (x.newpw !== x.confirm) { err.textContent = 'Die neuen Passwörter stimmen nicht überein.'; return; } if (x.current === x.newpw) { err.textContent = 'Bitte verwende ein anderes Passwort als bisher.'; return; } c.pwOld = c.pwHash; c.pwHash = await NX.hash(x.newpw); c.resetPending = false; NX.log('Kunde hat sein Passwort geändert: ' + c.id); pf.reset(); NX.toast('Dein Passwort wurde geändert.'); });
+        pf.onsubmit = NX.guard(async e => { e.preventDefault(); const err = NX.$('#pw-error', pf); err.textContent = ''; if (!NX.check(pf, { current: ['req'], newpw: ['req', 'pw'], confirm: ['req'] })) return; const x = NX.fd(pf); if (await NX.hash(x.current) !== c.pwHash) { err.textContent = 'Das aktuelle Passwort ist nicht korrekt.'; return; } if (x.newpw !== x.confirm) { err.textContent = 'Die neuen Passwörter stimmen nicht überein.'; return; } if (x.current === x.newpw) { err.textContent = 'Bitte verwende ein anderes Passwort als bisher.'; return; } c.pwOld = c.pwHash; c.pwHash = await NX.hashNew(x.newpw); c.resetPending = false; NX.log('Kunde hat sein Passwort geändert: ' + c.id); pf.reset(); NX.toast('Dein Passwort wurde geändert.'); });
         NX.$('#delete-account', el).onclick = () => {
             const first = NX.modal('Konto löschen – Schritt 1 von 3', `<p>Zur Sicherheit bestätige zuerst dein aktuelles Passwort. Danach senden wir einen einmaligen Sicherheitscode an deine hinterlegte E-Mail-Adresse (<b>${esc(c.email)}</b>).</p><form id="delete-password-form" novalidate><div class="field"><label for="delete-current">Aktuelles Passwort</label><div class="nx-password-wrap"><input id="delete-current" name="current" type="password" autocomplete="current-password" required></div></div><p class="err" id="delete-password-error" role="alert"></p><div class="acts"><button type="button" class="btn ghost" data-cancel>Abbrechen</button><button type="submit" class="btn">Weiter</button></div></form>`);
             NX.$('[data-cancel]', first.body).onclick = first.close;

@@ -497,3 +497,8 @@
 - **M4 (Anfragen von fremden Seiten):** Schreibende API-Aufrufe (POST/PUT/DELETE) mit `Sec-Fetch-Site: cross-site` oder `same-site` werden mit 403 abgelehnt (Schutz auch gegen Schwesterseiten unter derselben Hauptdomain). Aufrufe ohne diesen Header (Skripte, Ample-Jobs) bleiben möglich.
 - Nicht umgesetzt: M3 (Passwortregeln im Server) – der Server erhält nur einen Hash und kann die Stärke nicht prüfen; Aufwand hoch, Nutzen gering (betrifft nur das eigene Konto).
 - Lokal getestet: Suite Login/Zugriff/Admin/Eingaben (alle bisherigen Prüfungen unverändert) plus neue Tests für H1/M2/M4, Browser-Anmeldung Portal und Admin mit Reload.
+
+## Nachtrag 76 – M3: Passwortregeln im Server
+- Neuer Aufruf `POST /api/pwapprove` (max. 30 je 15 Min. und IP): Der Browser meldet ein neues Passwort einmal im Klartext (nur HTTPS, wird nie gespeichert oder protokolliert). Der Server prüft die Regeln (mindestens 12 Zeichen, Buchstaben und Zahlen), berechnet den Hash selbst und merkt sich ihn 10 Minuten (Tabelle `pw_approved`, nur als Hash des Hashs, Migration `008_passwortregeln.sql`).
+- Neue Passwörter werden nur angenommen, wenn ihr Hash freigegeben wurde: Registrierung, Aktivierung per Code, Passwortwechsel im Portal, eigenes Admin-Passwort, Anlegen/Ändern von Admin- und Mitarbeiterkonten, Ersteinrichtung. Der Browser ruft dafür `NX.hashNew()` (statt `NX.hash`) auf.
+- Bestehende Passwörter bleiben gültig. Lokal getestet: alle bisherigen Prüfungen, neue Tests je Weg, Browser: Registrierung (schwach blockiert, stark angelegt), Passwortwechsel im Portal.

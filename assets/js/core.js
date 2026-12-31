@@ -197,6 +197,8 @@
             h = ((h << 5) + h + c.charCodeAt(0)) | 0;
         return 'f' + h;
     } };
+    /* Neues Passwort: erst vom Server auf die Regeln prüfen lassen (Klartext nur über HTTPS, wird nicht gespeichert), dann den Hash liefern */
+    NX.hashNew = async (pw) => { const h = await NX.hash(pw); if (NX.backend && NX.backend.on) { try { const r = await fetch('/api/pwapprove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ pw }) }); if (!r.ok) { const j = await r.json().catch(() => ({})); if (NX.toast) NX.toast(j.error || 'Das Passwort erfüllt die Regeln nicht.'); } } catch (e) { } } return h; };
     NX.guard = fn => { let b = false; return async (...a) => { if (b) {
         /* Doppelklick-Schutz: Das native Absenden muss trotzdem verhindert werden, sonst lädt die Seite neu und die Eingaben landen in der URL. */
         if (a[0] && typeof a[0].preventDefault === 'function')
@@ -491,7 +493,7 @@
                 if (u.length < 3) return err('Bitte einen Benutzernamen mit mindestens 3 Zeichen wählen.');
                 if (p.length < 12 || !/[A-Za-z]/.test(p) || !/\d/.test(p)) return err('Das Passwort braucht mindestens 12 Zeichen mit Buchstaben und Zahlen.');
                 if (p !== f.p2.value) return err('Die Passwörter stimmen nicht überein.');
-                const h = await NX.hash(p);
+                const h = await NX.hashNew(p);
                 if (BE.on) { const r = await BE.setup(BE.on ? f.code.value.trim() : '', u, h); if (!r.ok) return err(r.error); }
                 else { NX.db.auth = { user: u, hash: h }; NX.save(); }
                 NX.sess.set(o.role, u); app();

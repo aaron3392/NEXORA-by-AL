@@ -58,6 +58,11 @@ function verifyPw(stored, clientHash) {
   if (!isSecured(stored)) return safeEq(stored, clientHash);
   const [, salt, hex] = stored.split('$'); return safeEq(crypto.scryptSync(String(clientHash), salt, 32).toString('hex'), hex);
 }
+/* Passwort-Regeln im Server: Der Browser schickt nur einen Hash. Vor dem Festlegen eines Passworts meldet er es deshalb einmal im Klartext (nur über HTTPS, wird nie gespeichert oder protokolliert) bei /api/pwapprove an; der Server prüft die Regeln, berechnet den Hash selbst und merkt sich ihn (verschlüsselt, 10 Minuten). Neue Passwörter werden nur angenommen, wenn ihr Hash dort freigegeben wurde. */
+const PW_MSG = 'Das Passwort braucht mindestens 12 Zeichen mit Buchstaben und Zahlen.';
+const pwPolicy = pw => typeof pw === 'string' && pw.length >= 12 && pw.length <= 200 && /[A-Za-z]/.test(pw) && /\d/.test(pw);
+const pwKey = h => crypto.createHash('sha256').update('nx-pwok:' + h).digest('hex');
+async function pwApproved(h) { if (typeof h !== 'string' || h.length < 32 || h.length > 200) return false; const r = await pool.query('select 1 as x from pw_approved where h=$1 and exp>$2', [pwKey(h), Date.now()]); return r.rows.length > 0; }
 const ADMINS = 'nx_admins';
 /* Mitarbeiter-Rechte: je Bereich lesbare (r) und beschreibbare (w) Datenfelder sowie Zusatzdaten (kv). Administratoren dürfen alles. */
 const AREAS = {
@@ -193,12 +198,12 @@ function nextFreeId(list, wanted, prefix) { const ids = new Set(list.map(x => x.
 /* Felder, die ein Kunde selbst ändern darf (E-Mail, Rolle, interne Felder nur durch den Admin) */
 const PROFILE_F = ['first', 'last', 'phone', 'street', 'no', 'zip', 'city', 'country'];
 const LIFE_F = ['statusBefore', 'archivedBy', 'archivedAt', 'deletionRequestedAt', 'deletedAt', 'restoreUntil', 'deletionEmailStatus'];
-function mergeCustomer(S, C, uid, ph) {
+function mergeCustomer(S, C, uid, ph, pwOk) {
   const out = clone(S), sc = (out.customers || []).find(c => c.id === uid), cc = (C.customers || []).find(c => c.id === uid);
   if (sc && cc) { const st = sc.status, oldPw = sc.pwHash;
     PROFILE_F.forEach(k => { if (typeof cc[k] === 'string') sc[k] = cc[k].slice(0, 120); });
     LIFE_F.forEach(k => { if (cc[k] === undefined) delete sc[k]; else if (typeof cc[k] === 'number' || typeof cc[k] === 'string') sc[k] = typeof cc[k] === 'string' ? cc[k].slice(0, 120) : cc[k]; });
-    sc.pwHash = (cc.pwHash && cc.pwHash !== ph && typeof cc.pwOld === 'string' && verifyPw(oldPw, cc.pwOld)) ? secure(cc.pwHash) : oldPw; if (cc.status !== 'aktiv' && cc.status !== 'loeschung_vorgemerkt') sc.status = st; if (st === 'gesperrt' || st === 'inaktiv') sc.status = st; }
+    sc.pwHash = (cc.pwHash && cc.pwHash !== ph && typeof cc.pwOld === 'string' && pwOk && verifyPw(oldPw, cc.pwOld)) ? secure(cc.pwHash) : oldPw; if (cc.status !== 'aktiv' && cc.status !== 'loeschung_vorgemerkt') sc.status = st; if (st === 'gesperrt' || st === 'inaktiv') sc.status = st; }
   const mine = x => x && x.customerId === uid;
   if (isArr(C.support)) { const have = out.support = out.support || []; const known = new Set(have.map(x => x.id)); let n = 0;
     C.support.filter(x => x && mine(x) && typeof x.id === 'string' && !known.has(x.id) && n < 10).forEach(x => { n++; have.push({ id: x.id.slice(0, 40), customerId: uid, project: String(x.project || '').slice(0, 60), type: x.type === 'Wartung' ? 'Wartung' : 'Support', subject: String(x.subject || '').slice(0, 200), message: String(x.message || '').slice(0, 4000), status: 'Offen', date: String(x.date || '').slice(0, 10) }); }); }
@@ -235,10 +240,11 @@ function mergeCustomer(S, C, uid, ph) {
   appendNew(out, 'activity', clip(C.activity), 60); appendNew(out, 'mails', clip(C.mails), 100);
   return out;
 }
-function mergePublic(S, C, ip) {
+function mergePublic(S, C, ip, okPw) {
   const out = clone(S);
   (C.customers || []).forEach(c => {
     if (!c || !c.id || !c.email) return;
+    if (c.pwHash && !(okPw && okPw.has(c.pwHash))) return;   /* nur Passwörter, die der Server geprüft hat */
     {   /* Die öffentliche Ansicht kennt keine Kunden: eine vom Browser vergebene Kundennummer kann daher schon belegt sein – dann vergibt der Server eine freie. */
       if ((out.customers || []).some(x => String(x.email).toLowerCase() === String(c.email).toLowerCase())) return; if (limited('reg:' + ip, 5, 36e5)) return; hit('reg:' + ip); const nc = {}; ['id', 'first', 'last', 'email', 'phone', 'street', 'no', 'zip', 'city', 'country', 'created'].forEach(k => { nc[k] = typeof c[k] === 'string' ? c[k].slice(0, 120) : ''; }); if (!nc.id || (out.customers || []).some(x => x.id === nc.id)) nc.id = nextFreeId(out.customers || [], '', 'K'); out.customers.push(Object.assign(nc, { role: 'Kunde', status: 'aktiv', resetPending: false }, typeof c.pwHash === 'string' && c.pwHash ? { pwHash: secure(c.pwHash) } : {})); }
   });
@@ -363,8 +369,8 @@ async function api(req, res, url) {
       (cand.customers || []).forEach(c => { const sc = (S.customers || []).find(x => x.id === c.id); if (sc) { if (sc.pwHash) c.pwHash = sc.pwHash; if (!wk.has('customers')) Object.assign(c, sc); } else if (c.pwHash && !isSecured(c.pwHash)) c.pwHash = secure(c.pwHash); });
       out = Number(b.base) === Number(row.rev) ? cand : mergeAdmin(S, cand, Number(b.base) || 0); delete out.auth;
     }
-    else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); const was = (S.customers || []).find(c => c.id === s.uid); if (me && was && me.pwHash !== was.pwHash) { await pool.query('update sessions set ph=$1 where token=$2', [encPh(s.raw, cc.pwHash), s.token]); await pool.query('delete from sessions where role=$1 and uid=$2 and token<>$3', ['customer', s.uid, s.token]); } }
-    else out = stampNew(S, mergePublic(S, C, ip), Number(row.rev) + 1);
+    else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph, await pwApproved(((isArr(C.customers) ? C.customers : []).find(c => c && c.id === s.uid) || {}).pwHash)), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); const was = (S.customers || []).find(c => c.id === s.uid); if (me && was && me.pwHash !== was.pwHash) { await pool.query('update sessions set ph=$1 where token=$2', [encPh(s.raw, cc.pwHash), s.token]); await pool.query('delete from sessions where role=$1 and uid=$2 and token<>$3', ['customer', s.uid, s.token]); } }
+    else { const okPw = new Set(); for (const c of (isArr(C.customers) ? C.customers : []).slice(0, 5)) if (c && typeof c.pwHash === 'string' && await pwApproved(c.pwHash)) okPw.add(c.pwHash); out = stampNew(S, mergePublic(S, C, ip, okPw), Number(row.rev) + 1); }
     return send(res, 200, { ok: true, rev: await kvPut(DBKEY, out) });
   }); }
   let m = p.match(/^\/api\/kv\/([A-Za-z0-9_]+)$/);
@@ -374,6 +380,14 @@ async function api(req, res, url) {
     if (STAT_KV.test(k) && MODE === 'admin' && !isStaff(s)) return send(res, 403, { error: 'Nur Administratoren.' });
     if (STAT_KV.test(k)) { const row = await kvGet(k), cur = row ? row.value : {}, nv = isObj(b.value) ? b.value : {}, dmin = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10), dmax = new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10); Object.keys(nv).slice(0, 20).forEach(d => { if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d >= dmin && d <= dmax && (cur[d] !== undefined || Object.keys(cur).length < 800) && Number.isFinite(Number(nv[d]))) cur[d] = Math.max(Number(cur[d]) || 0, Math.min(Number(nv[d]), 1e7)); }); return send(res, 200, { ok: true, rev: await kvPut(k, cur) }); }
     return send(res, 404, { error: 'Unbekannt' });
+  }
+  if (req.method === 'POST' && p === '/api/pwapprove') {
+    if (limited('pwa:' + ip, 30, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' }); hit('pwa:' + ip);
+    const b = await readBody(req, 1e4); if (!pwPolicy(b.pw)) return send(res, 400, { error: PW_MSG });
+    const h = crypto.createHash('sha256').update('nx:' + b.pw).digest('hex');
+    await pool.query('delete from pw_approved where exp < $1', [Date.now()]);
+    await pool.query('insert into pw_approved(h, exp) values($1,$2) on conflict(h) do update set exp=excluded.exp', [pwKey(h), Date.now() + 6e5]);
+    return send(res, 200, { ok: true });
   }
   if (req.method === 'POST' && p === '/api/probe') {
     /* Kundenportal: Muss für diese E-Mail ein neues Passwort mit Aktivierungscode vergeben werden? (verrät sonst nichts) */
@@ -393,6 +407,7 @@ async function api(req, res, url) {
     if (c && Number(c.resetFails || 0) >= 10 && Date.now() - Number(c.resetFailAt || 0) > 9e5) { c.resetFails = 0; delete c.resetFailAt; }   /* Sperre nach zu vielen Fehlversuchen gilt nur 15 Minuten */
     if (!c || !c.resetPending || c.status !== 'aktiv' || !c.resetCode || !code || !b.hash || String(b.hash).length < 32 || Number(c.resetExp || 0) < Date.now() || Number(c.resetFails || 0) >= 10) return fail();
     if (!safeEq(c.resetCode, code)) { c.resetFails = Number(c.resetFails || 0) + 1; c.resetFailAt = Date.now(); await kvPut(DBKEY, db); return fail(); }
+    if (!(await pwApproved(b.hash))) return send(res, 400, { ok: false, error: PW_MSG });
     c.pwHash = secure(b.hash); c.resetPending = false; delete c.resetCode; delete c.resetExp; delete c.resetFails; delete c.resetFailAt; await kvPut(DBKEY, db);
     return startSession(req, res, { role: 'customer', uid: c.id }, b.hash, db);
   });
@@ -413,6 +428,7 @@ async function api(req, res, url) {
     const b = await readBody(req, 1e5); if ((await getAdmins()).length) return send(res, 409, { error: 'Die Einrichtung ist bereits abgeschlossen.' });
     const code = process.env.NX_SETUP_CODE || ''; if (!code || !safeEq(code, String(b.code || ''))) { hit('setup:' + ip); return send(res, 403, { error: 'Der Einrichtungs-Code ist falsch.' }); }
     const user = String(b.user || '').trim(); if (user.length < 3 || !b.hash) return send(res, 400, { error: 'Benutzername oder Passwort fehlt.' });
+    if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG });
     await kvPut(ADMINS, [{ user, pw: secure(b.hash), created: Date.now() }]);
     let row = await kvGet(DBKEY); if (!row) { await kvPut(DBKEY, stripCustomerData(isObj(b.db) ? b.db : { v: 1, settings: {}, customers: [], invoices: [] })); row = await kvGet(DBKEY); }
     return startSession(req, res, { role: 'admin', uid: user }, b.hash, row.value);
@@ -423,7 +439,7 @@ async function api(req, res, url) {
     if (req.method === 'GET') return send(res, 200, { user: a.user, name: a.name || '', role: s.role });
     if (req.method === 'PUT') {
       const b = await readBody(req, 1e5), old = a.user;
-      if (b.hash) { if (!b.oldHash || !verifyPw(a.pw, b.oldHash)) return send(res, 400, { error: 'Das bisherige Passwort ist falsch.' }); a.pw = secure(b.hash); }
+      if (b.hash) { if (!b.oldHash || !verifyPw(a.pw, b.oldHash)) return send(res, 400, { error: 'Das bisherige Passwort ist falsch.' }); if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); a.pw = secure(b.hash); }
       if (b.name !== undefined) a.name = String(b.name).trim().slice(0, 80);
       if (b.user !== undefined && String(b.user).trim() !== a.user) { const u = String(b.user).trim(); if (u.length < 3) return send(res, 400, { error: 'Benutzername: mindestens 3 Zeichen.' }); if (list.some(x => x !== a && adminName(x) === u.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); a.user = u; }
       await kvPut(ADMINS, list);
@@ -438,7 +454,7 @@ async function api(req, res, url) {
     const list = await getAdmins();
     const pub = a => ({ user: a.user, name: a.name || '', role: a.role === 'employee' ? 'employee' : 'admin', perms: a.role === 'employee' ? cleanPerms(a.perms) : [], status: a.status === 'gesperrt' ? 'gesperrt' : 'aktiv', created: a.created });
     if (req.method === 'GET' && !am[1]) return send(res, 200, { admins: list.map(pub), me: s.uid, areas: Object.keys(AREAS) });
-    if (req.method === 'POST' && !am[1]) { const b = await readBody(req, 1e5), user = String(b.user || '').trim(); if (user.length < 3 || !b.hash) return send(res, 400, { error: 'Benutzername oder Passwort fehlt.' }); if (list.some(a => adminName(a) === user.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); const emp = b.role === 'employee'; list.push({ user, name: String(b.name || '').trim().slice(0, 80), role: emp ? 'employee' : 'admin', perms: emp ? cleanPerms(b.perms) : [], status: 'aktiv', pw: secure(b.hash), created: Date.now() }); await kvPut(ADMINS, list); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && !am[1]) { const b = await readBody(req, 1e5), user = String(b.user || '').trim(); if (user.length < 3 || !b.hash) return send(res, 400, { error: 'Benutzername oder Passwort fehlt.' }); if (list.some(a => adminName(a) === user.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); const emp = b.role === 'employee'; list.push({ user, name: String(b.name || '').trim().slice(0, 80), role: emp ? 'employee' : 'admin', perms: emp ? cleanPerms(b.perms) : [], status: 'aktiv', pw: secure(b.hash), created: Date.now() }); await kvPut(ADMINS, list); return send(res, 200, { ok: true }); }
     const isLastAdmin = u => { const a = list.find(x => adminName(x) === u); return a && a.role !== 'employee' && a.status !== 'gesperrt' && list.filter(x => x.role !== 'employee' && x.status !== 'gesperrt').length <= 1; };
     if (req.method === 'DELETE' && am[1]) { const u = decodeURIComponent(am[1]).toLowerCase(); if (u === String(s.uid).toLowerCase()) return send(res, 400, { error: 'Das eigene Konto kann nicht gelöscht werden.' }); if (isLastAdmin(u)) return send(res, 400, { error: 'Der letzte Administrator kann nicht gelöscht werden.' }); const n = list.filter(a => adminName(a) !== u); if (n.length === list.length) return send(res, 404, { error: 'Unbekannt' }); await kvPut(ADMINS, n); for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2', [r, u]); return send(res, 200, { ok: true }); }
     if (req.method === 'PUT' && am[1]) {
@@ -450,7 +466,7 @@ async function api(req, res, url) {
       let renamed = false;
       if (b.newUser !== undefined && String(b.newUser).trim() !== a.user) { const nu = String(b.newUser).trim(); if (nu.length < 3) return send(res, 400, { error: 'Benutzername: mindestens 3 Zeichen.' }); if (list.some(x => x !== a && adminName(x) === nu.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); a.user = nu; renamed = true; }
       a.role = wantRole; a.perms = wantRole === 'employee' ? cleanPerms(b.perms !== undefined ? b.perms : a.perms) : []; if (b.status) a.status = b.status === 'gesperrt' ? 'gesperrt' : 'aktiv';
-      if (b.hash) a.pw = secure(b.hash);
+      if (b.hash) { if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); a.pw = secure(b.hash); }
       await kvPut(ADMINS, list);
       if (b.hash || a.status === 'gesperrt' || renamed) for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2 and token<>$3', [r, u, s.token || '']);
       if (renamed && self) await pool.query('update sessions set uid=$1 where token=$2', [a.user, s.token || '']);   /* Rechte und Rolle stammen bei jeder Anfrage aus dem Konto */

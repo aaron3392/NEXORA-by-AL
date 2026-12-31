@@ -325,7 +325,7 @@
             const perms = r === 'employee' ? [...f.querySelectorAll('[name=perm]:checked')].map(x => x.value) : [];
             if (r === 'employee' && !perms.length && !await NX.confirm('Es ist kein Bereich ausgewählt. Der Mitarbeiter sieht dann nur das Dashboard. Trotzdem speichern?', 'Speichern')) return;
             const body = { name: f.name.value.trim(), role: r, perms, status: me ? 'aktiv' : f.status.value };
-            if (pw) body.hash = await NX.hash(pw);
+            if (pw) body.hash = await NX.hashNew(pw);
             if (isNew) body.user = user; else if (user !== a.user) body.newUser = user;
             const res = await sapi(isNew ? 'POST' : 'PUT', isNew ? '/api/admins' : '/api/admins/' + encodeURIComponent(a.user), body);
             if (!res.ok) { err.textContent = res.j.error || 'Nicht möglich.'; return; }
@@ -527,7 +527,7 @@
                 if (!x.old) return void (err.textContent = 'Bitte das bisherige Passwort eingeben.');
                 if (!strongPw(x.n1)) return void (err.textContent = 'Neues Passwort: mindestens 12 Zeichen mit Buchstaben und Zahlen.');
                 if (x.n1 !== x.n2) return void (err.textContent = 'Die neuen Passwörter stimmen nicht überein.');
-                oldHash = await NX.hash(x.old); hash = await NX.hash(x.n1);
+                oldHash = await NX.hash(x.old); hash = await NX.hashNew(x.n1);
                 if (!srv && oldHash !== A.hash) return void (err.textContent = 'Das bisherige Passwort ist falsch.');
             }
             if (srv) {
