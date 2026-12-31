@@ -519,3 +519,9 @@
 - QR-Code: `assets/js/qr.js` enthält „QRCode for JavaScript“ von Kazuhiko Arase (MIT-Lizenz, Hinweis in der Datei); wird nur beim Einrichten geladen und läuft im Browser.
 - „Passkeys zurücksetzen“ (Admin) entfernt jetzt auch App und Wiederherstellungscodes; beim Umbenennen oder Löschen eines Kontos wandern bzw. verschwinden sie mit.
 - Lokal getestet: 26 Server-Prüfungen für die App (falscher/alter/doppelt genutzter Code, Wiederherstellungscode einmalig, Ticket- und Konto-Sperre, Reset) plus die 26 Passkey-Prüfungen, Browser (Einrichten mit QR, Anmeldung mit App-Code und mit Wiederherstellungscode, Abbruch). Der QR-Code wurde mit einem Scanner-Programm gegengelesen.
+
+## Nachtrag 79 – Anmeldesperre und Passwort-Regeln (31.12.2026)
+- Nach 5 falschen Anmeldeversuchen (je Konto, egal von welcher Adresse) ist der Zugang 15 Minuten gesperrt, auch mit richtigem Passwort. Ab 3 verbleibenden Versuchen steht „Noch 3/2/1 Versuch(e) übrig“, beim letzten Fehlversuch der Hinweis auf die Sperre. Eine erfolgreiche Anmeldung setzt die Zählung zurück (wieder 5 Versuche). Unbekannte Konten verhalten sich gleich (kein Rückschluss, ob es ein Konto gibt). Dasselbe gilt für die Code-Eingabe der zweiten Bestätigung (App-/Wiederherstellungscode).
+- Neue Passwort-Regel (Server und Browser): mindestens 12 Zeichen mit Groß- und Kleinbuchstaben, Zahl und Sonderzeichen. Bestehende Passwörter bleiben gültig, gelten aber beim nächsten Ändern die neue Regel.
+- Stärkeanzeige „schwach / mittel / stark“ unter jedem Feld für ein neues Passwort (Registrierung, Aktivierung, Passwort ändern, Benutzer anlegen, Ersteinrichtung): schwach = Regel nicht erfüllt (mit Liste, was fehlt), mittel = Regel erfüllt, stark = zusätzlich mindestens 16 Zeichen.
+- Lokal getestet: 16 neue Prüfungen (Regel, Zähler, Zurücksetzen, Sperre, unbekanntes Konto) und Browser (Anzeige, Meldungen).

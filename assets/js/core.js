@@ -72,9 +72,9 @@
             BE.mfaFail = true; return false;
         };
         BE.login = async (role, user, hash) => {
-            BE.mfaFail = false;
+            BE.mfaFail = false; BE.loginInfo = null;
             try {
-                const r = await post('/api/login', { role, user, hash }); if (!r.ok) return false; const j = await r.json(); if (j.mfa) return BE.mfa(j); return BE.take(j);
+                const r = await post('/api/login', { role, user, hash }); if (!r.ok) { BE.loginInfo = await r.json().catch(() => ({})); return false; } const j = await r.json(); if (j.mfa) return BE.mfa(j); return BE.take(j);
             } catch (e) { return false; }
         };
         BE.activate = async (email, code, hash) => {
@@ -108,7 +108,7 @@
             const pr = await BE.probe(email);
             if (pr && pr.reset) { NX.resetProbe = { email: email.toLowerCase(), id: pr.id }; if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true })); return; }   /* Passwort mit Aktivierungscode festlegen (Portal-Skript) */
             const ok = await BE.login('customer', email, await NX.hash(pw));
-            if (!ok) { const er = f.querySelector('#lerr'); if (er) er.textContent = BE.mfaFail ? 'Die zweite Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'E-Mail-Adresse oder Passwort ist falsch.'; return; }
+            if (!ok) { const er = f.querySelector('#lerr'); if (er) er.textContent = BE.mfaFail ? 'Die zweite Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : ((BE.loginInfo && BE.loginInfo.error) || 'E-Mail-Adresse oder Passwort ist falsch.'); return; }
             if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true }));
         }, true);
         /* Zurück im Tab: neue Daten vom Server übernehmen (nur wenn gerade nichts bearbeitet wird) */
@@ -272,6 +272,21 @@
         }
         load();
     };
+    /* Passwort-Regeln und Stärkeanzeige: mindestens 12 Zeichen mit Groß- und Kleinbuchstaben, Zahlen und Sonderzeichen */
+    NX.PW_RULES = 'Das Passwort braucht mindestens 12 Zeichen mit Groß- und Kleinbuchstaben, Zahlen und Sonderzeichen.';
+    NX.pwCheck = pw => {
+        pw = String(pw || ''); const c = { len: pw.length >= 12 && pw.length <= 200, lower: /\p{Ll}/u.test(pw), upper: /\p{Lu}/u.test(pw), digit: /\d/.test(pw), special: /[^\p{L}\d\s]/u.test(pw) };
+        const ok = c.len && c.lower && c.upper && c.digit && c.special, miss = [];
+        if (!c.len) miss.push('mindestens 12 Zeichen'); if (!c.upper) miss.push('Großbuchstabe'); if (!c.lower) miss.push('Kleinbuchstabe'); if (!c.digit) miss.push('Zahl'); if (!c.special) miss.push('Sonderzeichen');
+        return { ok, miss, level: !ok ? 'schwach' : (pw.length >= 16 ? 'stark' : 'mittel') };
+    };
+    document.addEventListener('input', e => {
+        const t = e.target; if (!t || t.tagName !== 'INPUT' || t.type !== 'password' || t.autocomplete !== 'new-password' || /(2|confirm)$/i.test(t.name || '')) return;
+        let m = t._nxm; if (!m) { m = t._nxm = document.createElement('div'); m.setAttribute('aria-live', 'polite'); m.style.cssText = 'margin-top:.4rem;font-size:.85em'; (t.closest('.field') || t.parentNode).appendChild(m); }
+        if (!t.value) { m.innerHTML = ''; return; }
+        const r = NX.pwCheck(t.value), col = r.level === 'stark' ? '#2fbf71' : r.level === 'mittel' ? '#e8a33d' : '#e5484d', w = r.level === 'stark' ? 100 : r.level === 'mittel' ? 66 : 33;
+        m.innerHTML = `<div style="height:6px;border-radius:3px;background:rgba(128,128,128,.3);overflow:hidden"><div style="height:100%;width:${w}%;background:${col}"></div></div><div style="margin-top:.25rem"><b style="color:${col}">Passwortstärke: ${r.level}</b>${r.ok ? '' : ' – ' + NX.esc(NX.PW_RULES) + ' Es fehlt: ' + r.miss.map(NX.esc).join(', ') + '.'}</div>`;
+    });
     NX.hashNew = async (pw) => { const h = await NX.hash(pw); if (NX.backend && NX.backend.on) { try { const r = await fetch('/api/pwapprove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ pw }) }); if (!r.ok) { const j = await r.json().catch(() => ({})); if (NX.toast) NX.toast(j.error || 'Das Passwort erfüllt die Regeln nicht.'); } } catch (e) { } } return h; };
     NX.guard = fn => { let b = false; return async (...a) => { if (b) {
         /* Doppelklick-Schutz: Das native Absenden muss trotzdem verhindert werden, sonst lädt die Seite neu und die Eingaben landen in der URL. */
@@ -402,8 +417,8 @@
                 m = el.type === 'checkbox' ? 'Bitte bestätigen.' : 'Pflichtfeld.';
             else if (r.includes('email') && v && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v))
                 m = 'Bitte eine gültige E-Mail-Adresse eingeben.';
-            else if (r.includes('pw') && v && (v.length < 12 || !/[A-Za-z]/.test(v) || !/\d/.test(v)))
-                m = 'Mindestens 12 Zeichen mit Buchstaben und Zahl.';
+            else if (r.includes('pw') && v && !NX.pwCheck(v).ok)
+                m = NX.PW_RULES;
             else if (r.includes('phone') && v && !/^[+\d][\d\s()\/-]{5,}$/.test(v))
                 m = 'Bitte eine gültige Telefonnummer eingeben.';
             const box = el.closest('.field');
@@ -560,12 +575,12 @@
         const foot = () => { NX.$('#ftr').innerHTML = `<div class="wrap"><div><a href="${b}index.html">Website</a><a href="${b}impressum.html">Impressum</a><a href="${b}datenschutz.html">Datenschutz</a></div><div></div></div>`; };
         function setup() {
             head(false);
-            root.innerHTML = `<div class="center"><form class="card login" id="sf" novalidate><h2>Ersteinrichtung</h2>${BE.on ? '<div class="field"><label for="sc">Einrichtungs-Code</label><input id="sc" name="code" autocomplete="off"></div>' : ''}<div class="field"><label for="su">Benutzername</label><input id="su" name="u" autocomplete="username"></div><div class="field"><label for="sp1">Passwort (mind. 12 Zeichen, Buchstaben und Zahlen)</label><div class="nx-password-wrap"><input id="sp1" name="p1" type="password" autocomplete="new-password"></div></div><div class="field"><label for="sp2">Passwort wiederholen</label><div class="nx-password-wrap"><input id="sp2" name="p2" type="password" autocomplete="new-password"></div></div><p class="err" id="se" role="alert"></p><button class="btn" type="submit">Administrator anlegen</button></form></div>`;
+            root.innerHTML = `<div class="center"><form class="card login" id="sf" novalidate><h2>Ersteinrichtung</h2>${BE.on ? '<div class="field"><label for="sc">Einrichtungs-Code</label><input id="sc" name="code" autocomplete="off"></div>' : ''}<div class="field"><label for="su">Benutzername</label><input id="su" name="u" autocomplete="username"></div><div class="field"><label for="sp1">Passwort (mind. 12 Zeichen, Groß- und Kleinbuchstaben, Zahlen, Sonderzeichen)</label><div class="nx-password-wrap"><input id="sp1" name="p1" type="password" autocomplete="new-password"></div></div><div class="field"><label for="sp2">Passwort wiederholen</label><div class="nx-password-wrap"><input id="sp2" name="p2" type="password" autocomplete="new-password"></div></div><p class="err" id="se" role="alert"></p><button class="btn" type="submit">Administrator anlegen</button></form></div>`;
             const f = NX.$('#sf'), err = t => { NX.$('#se').textContent = t; };
             f.onsubmit = NX.guard(async (e) => {
                 e.preventDefault(); const u = f.u.value.trim(), p = f.p1.value;
                 if (u.length < 3) return err('Bitte einen Benutzernamen mit mindestens 3 Zeichen wählen.');
-                if (p.length < 12 || !/[A-Za-z]/.test(p) || !/\d/.test(p)) return err('Das Passwort braucht mindestens 12 Zeichen mit Buchstaben und Zahlen.');
+                if (!NX.pwCheck(p).ok) return err(NX.PW_RULES);
                 if (p !== f.p2.value) return err('Die Passwörter stimmen nicht überein.');
                 const h = await NX.hashNew(p);
                 if (BE.on) { const r = await BE.setup(BE.on ? f.code.value.trim() : '', u, h); if (!r.ok) return err(r.error); }
@@ -578,7 +593,7 @@
             head(false);
             root.innerHTML = `<div class="center"><form class="card login" id="lf" novalidate><h2>${o.title}</h2><div class="field"><label for="lu">Benutzername</label><input id="lu" name="u" autocomplete="username"></div><div class="field"><label for="lp">Passwort</label><div class="nx-password-wrap"><input id="lp" name="p" type="password" autocomplete="current-password"></div></div><p class="err" id="le" role="alert"></p><button class="btn" type="submit">Anmelden</button></form></div>`;
             const f = NX.$('#lf');
-            f.onsubmit = async (e) => { e.preventDefault(); const u = f.u.value.trim(), h = await NX.hash(f.p.value); if (BE.on && !(await BE.login('admin', u, h))) { NX.$('#le').textContent = BE.mfaFail ? 'Die zweite Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'Benutzername oder Passwort ist falsch.'; return; } if (NX.db.auth && u === NX.db.auth.user && h === NX.db.auth.hash) {
+            f.onsubmit = async (e) => { e.preventDefault(); const u = f.u.value.trim(), h = await NX.hash(f.p.value); if (BE.on && !(await BE.login('admin', u, h))) { NX.$('#le').textContent = BE.mfaFail ? 'Die zweite Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : ((BE.loginInfo && BE.loginInfo.error) || 'Benutzername oder Passwort ist falsch.'); return; } if (NX.db.auth && u === NX.db.auth.user && h === NX.db.auth.hash) {
                 NX.sess.set(o.role, u);
                 app();
             }

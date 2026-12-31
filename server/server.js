@@ -59,8 +59,8 @@ function verifyPw(stored, clientHash) {
   const [, salt, hex] = stored.split('$'); return safeEq(crypto.scryptSync(String(clientHash), salt, 32).toString('hex'), hex);
 }
 /* Passwort-Regeln im Server: Der Browser schickt nur einen Hash. Vor dem Festlegen eines Passworts meldet er es deshalb einmal im Klartext (nur über HTTPS, wird nie gespeichert oder protokolliert) bei /api/pwapprove an; der Server prüft die Regeln, berechnet den Hash selbst und merkt sich ihn (verschlüsselt, 10 Minuten). Neue Passwörter werden nur angenommen, wenn ihr Hash dort freigegeben wurde. */
-const PW_MSG = 'Das Passwort braucht mindestens 12 Zeichen mit Buchstaben und Zahlen.';
-const pwPolicy = pw => typeof pw === 'string' && pw.length >= 12 && pw.length <= 200 && /[A-Za-z]/.test(pw) && /\d/.test(pw);
+const PW_MSG = 'Das Passwort braucht mindestens 12 Zeichen mit Groß- und Kleinbuchstaben, Zahlen und Sonderzeichen.';
+const pwPolicy = pw => typeof pw === 'string' && pw.length >= 12 && pw.length <= 200 && /\p{Ll}/u.test(pw) && /\p{Lu}/u.test(pw) && /\d/.test(pw) && /[^\p{L}\d\s]/u.test(pw);
 const pwKey = h => crypto.createHash('sha256').update('nx-pwok:' + h).digest('hex');
 async function pwApproved(h) { if (typeof h !== 'string' || h.length < 32 || h.length > 200) return false; const r = await pool.query('select 1 as x from pw_approved where h=$1 and exp>$2', [pwKey(h), Date.now()]); return r.rows.length > 0; }
 const ADMINS = 'nx_admins';
@@ -106,6 +106,13 @@ const hits = new Map();
 const DUMMY_PW = secure('x'.repeat(64));   /* gleiche Rechenzeit bei unbekannten Konten */
 function limited(key, max, ms) { const n = Date.now(), a = (hits.get(key) || []).filter(t => n - t < ms); hits.set(key, a); return a.length >= max; }
 function hit(key) { const t = Date.now(), a = hits.get(key) || []; a.push(t); hits.set(key, a); pool.query('insert into rl(key,t) values($1,$2)', [key, t]).catch(() => { }); }
+/* Anmeldesperre: nach 5 Fehlversuchen 15 Minuten gesperrt (ab dem letzten Fehlversuch); ein Erfolg setzt die Zählung zurück */
+const LOCK_MAX = 5, LOCK_MS = 9e5;
+const failsOf = key => { const n = Date.now(); return (hits.get(key) || []).filter(t => n - t < LOCK_MS).length; };
+const lockLeft = key => { const n = Date.now(), r = (hits.get(key) || []).filter(t => n - t < LOCK_MS); return r.length >= LOCK_MAX ? Math.max.apply(null, r) + LOCK_MS - n : 0; };
+const clearHits = key => { hits.delete(key); pool.query('delete from rl where key=$1', [key]).catch(() => { }); };
+const lockMsg = ms => 'Zu viele Fehlversuche. Der Zugang ist gesperrt. Bitte in ' + Math.max(1, Math.ceil(ms / 6e4)) + ' Minuten erneut versuchen.';
+const leftMsg = (base, left) => left <= 0 ? 'Das war der letzte Versuch. Der Zugang ist jetzt für 15 Minuten gesperrt.' : (left <= 3 ? base + ' Noch ' + left + (left === 1 ? ' Versuch' : ' Versuche') + ' übrig.' : base);
 function unhit(key) { const a = hits.get(key); if (a && a.length) { const t = a.pop(); pool.query('delete from rl where ctid in (select ctid from rl where key=$1 and t=$2 limit 1)', [key, t]).catch(() => { }); } }
 /* Zähler liegen auch in der Datenbank: bleiben nach Neustart erhalten und gelten für beide Apps */
 async function syncHits() {
@@ -484,10 +491,12 @@ async function api(req, res, url) {
     const b = await readBody(req, 1e5), row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
     if ((MODE === 'public' && b.role === 'admin') || (MODE === 'admin' && b.role !== 'admin')) return send(res, 403, { error: 'Hier nicht möglich.' });
     const db = row.value; let sess = null;
+    const uk = 'loginu:' + String(b.role) + ':' + String(b.user || '').toLowerCase().slice(0, 100), lk = lockLeft(uk);
+    if (lk > 0) return send(res, 429, { ok: false, locked: true, error: lockMsg(lk) });
     if (b.role === 'admin') { const a = (await getAdmins()).find(x => adminName(x) === String(b.user || '').toLowerCase()); if (a && a.status !== 'gesperrt' && verifyPw(a.pw, b.hash)) sess = { role: a.role === 'employee' ? 'employee' : 'admin', uid: a.user, name: a.name || '', perms: a.role === 'employee' ? cleanPerms(a.perms) : null }; }
     else if (b.role === 'customer') { const c = (db.customers || []).find(x => String(x.email).toLowerCase() === String(b.user || '').toLowerCase()); if (c && c.pwHash && verifyPw(c.pwHash, b.hash) && c.role !== 'Mitarbeiter') { sess = { role: 'customer', uid: c.id }; if (!isSecured(c.pwHash)) { c.pwHash = secure(b.hash); await kvPut(DBKEY, db); } } }
-    if (!sess) { const uk = 'loginu:' + String(b.role) + ':' + String(b.user || '').toLowerCase().slice(0, 100); if (limited(uk, 30, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' }); hit(uk); verifyPw(DUMMY_PW, String(b.hash || '')); return send(res, 401, { ok: false }); }
-    unhit('login:' + ip);
+    if (!sess) { hit(uk); verifyPw(DUMMY_PW, String(b.hash || '')); const left = LOCK_MAX - failsOf(uk); return send(res, 401, { ok: false, left: Math.max(0, left), locked: left <= 0, error: leftMsg(b.role === 'customer' ? 'E-Mail-Adresse oder Passwort ist falsch.' : 'Benutzername oder Passwort ist falsch.', left) }); }
+    clearHits(uk); unhit('login:' + ip);
     return mfaGate(req, res, sess, b.hash, db);
   }
   if (req.method === 'POST' && p === '/api/login2') {   /* zweiter Schritt der Anmeldung: Passkey */
@@ -498,9 +507,9 @@ async function api(req, res, url) {
     if (!t) return bad();
     let d; try { d = JSON.parse(t.data); } catch (e) { return bad(); }
     if (b.code !== undefined) {   /* Code aus der Authenticator-App oder Wiederherstellungscode */
-      const uk = 'totp:' + t.role + ':' + t.uid; if (limited(uk, 10, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte sp\u00e4ter erneut versuchen.' });
-      if (!(await mfaCodeOk(t.role === 'customer' ? 'customer' : 'admin', t.role === 'customer' ? t.uid : t.uid, b.code))) { hit(uk); return send(res, 401, { ok: false, error: 'Der Code ist nicht richtig.' }); }
-      await mfaDrop(b.ticket); const row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
+      const uk = 'totp:' + t.role + ':' + t.uid, lk = lockLeft(uk); if (lk > 0) return send(res, 429, { ok: false, locked: true, error: lockMsg(lk) });
+      if (!(await mfaCodeOk(t.role === 'customer' ? 'customer' : 'admin', t.uid, b.code))) { hit(uk); const left = LOCK_MAX - failsOf(uk); return send(res, 401, { ok: false, left: Math.max(0, left), locked: left <= 0, error: leftMsg('Der Code ist nicht richtig.', left) }); }
+      clearHits(uk); await mfaDrop(b.ticket); const row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
       unhit('login:' + ip); return startSession(req, res, d.sess, decPh(b.ticket, d.ph), row.value);
     }
     const pk = (await pool.query('select id, pub, alg, counter from passkeys where id=$1 and role=$2 and uid=$3', [String(b.id || ''), t.role, t.uid])).rows[0];

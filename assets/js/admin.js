@@ -296,7 +296,7 @@
     /* ---- Konten für den Adminbereich (nur mit Server): Administratoren und Mitarbeiter ---- */
     const AREAS = [['anfragen', 'Anfragen', 'sehen und bearbeiten'], ['kalender', 'Kalender', 'sehen'], ['projekte', 'Projekte & Support', 'sehen und bearbeiten'], ['verrechnung', 'Verrechnung', 'Angebote, Rechnungen, Mahnungen, Verträge'], ['buchhaltung', 'Buchhaltung', 'Ausgaben, Belege, Bankbuchungen'], ['finanzen', 'Finanzen', 'Übersicht ansehen'], ['zeiterfassung', 'Zeiterfassung', 'Zeiten erfassen'], ['kunden', 'Userverwaltung', 'Kunden und Chat'], ['einstellungen', 'Einstellungen', 'Firmendaten, Website']];
     const sapi = (m, url, body) => fetch(url, { method: m, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(r => r.json().catch(() => ({})).then(j => ({ ok: r.ok, j })), () => ({ ok: false, j: { error: 'Server nicht erreichbar.' } }));
-    const strongPw = p => p.length >= 12 && /[A-Za-z]/.test(p) && /\d/.test(p);
+    const strongPw = p => NX.pwCheck(p).ok;
     function staffModal(a, role0, done) {
         const isNew = !a, me = a && a.user.toLowerCase() === String(NX.db.auth.user).toLowerCase(), role = a ? a.role : role0;
         const m = NX.modal(isNew ? (role === 'admin' ? 'Neuen Administrator anlegen' : 'Neuen Mitarbeiter anlegen') : `Konto ${esc(a.name || a.user)}`, `
@@ -310,7 +310,7 @@
         <div class="field"><label for="ss">Kontostatus</label><select id="ss" name="status" ${me ? 'disabled' : ''}><option value="aktiv"${!a || a.status === 'aktiv' ? ' selected' : ''}>aktiv</option><option value="gesperrt"${a && a.status === 'gesperrt' ? ' selected' : ''}>gesperrt</option></select></div>
       </div>
       <fieldset class="nx-perms" ${role === 'admin' ? 'hidden' : ''}><legend>Was darf der Mitarbeiter sehen?</legend>${AREAS.map(x => `<label class="nx-ax-chk"><input type="checkbox" name="perm" value="${x[0]}"${a && (a.perms || []).includes(x[0]) ? ' checked' : ''}> <span><strong>${x[1]}</strong> <small class="mut">${x[2]}</small></span></label>`).join('')}</fieldset>
-      <div class="field"><label for="sp">${isNew ? 'Passwort (mind. 12 Zeichen, Buchstaben und Zahlen)' : 'Neues Passwort (leer lassen = unverändert)'}</label><div class="nx-password-wrap"><input id="sp" name="pw" type="password" autocomplete="new-password"></div></div>
+      <div class="field"><label for="sp">${isNew ? 'Passwort (mind. 12 Zeichen, Groß- und Kleinbuchstaben, Zahlen, Sonderzeichen)' : 'Neues Passwort (leer lassen = unverändert)'}</label><div class="nx-password-wrap"><input id="sp" name="pw" type="password" autocomplete="new-password"></div></div>
       <p class="err" role="alert"></p>
       <div class="acts"><button class="btn" type="submit">${isNew ? 'Konto anlegen' : 'Änderungen speichern'}</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button>${isNew || me ? '' : '<button type="button" class="btn ghost sm" data-del>Konto löschen</button>'}</div>
     </form>`, { wide: true });
@@ -324,7 +324,7 @@
             e.preventDefault(); err.textContent = '';
             const user = f.user.value.trim(), pw = f.pw.value, r = me ? 'admin' : roleSel.value;
             if (user.length < 3) return void (err.textContent = 'Benutzername: mindestens 3 Zeichen.');
-            if ((isNew || pw) && !strongPw(pw)) return void (err.textContent = 'Passwort: mindestens 12 Zeichen mit Buchstaben und Zahlen.');
+            if ((isNew || pw) && !strongPw(pw)) return void (err.textContent = NX.PW_RULES);
             const perms = r === 'employee' ? [...f.querySelectorAll('[name=perm]:checked')].map(x => x.value) : [];
             if (r === 'employee' && !perms.length && !await NX.confirm('Es ist kein Bereich ausgewählt. Der Mitarbeiter sieht dann nur das Dashboard. Trotzdem speichern?', 'Speichern')) return;
             const body = { name: f.name.value.trim(), role: r, perms, status: me ? 'aktiv' : f.status.value };
@@ -512,7 +512,7 @@
       <p class="mut">${A.role === 'employee' ? 'Mitarbeiter' : 'Administrator'}</p>
       <div class="row"><div class="field"><label for="mn">Name</label><input id="mn" name="name" value="${esc(A.name || '')}" autocomplete="name"></div>
       <div class="field"><label for="mu">Benutzername</label><input id="mu" name="user" value="${esc(A.user || '')}" autocomplete="username"></div></div>
-      <h3>Passwort ändern</h3><p class="mut">Nur ausfüllen, wenn das Passwort geändert werden soll (mind. 12 Zeichen, Buchstaben und Zahlen).</p>
+      <h3>Passwort ändern</h3><p class="mut">Nur ausfüllen, wenn das Passwort geändert werden soll (mind. 12 Zeichen, Groß- und Kleinbuchstaben, Zahlen, Sonderzeichen).</p>
       <div class="field"><label for="mo">Bisheriges Passwort</label><div class="nx-password-wrap"><input id="mo" name="old" type="password" autocomplete="current-password"></div></div>
       <div class="row"><div class="field"><label for="m1">Neues Passwort</label><div class="nx-password-wrap"><input id="m1" name="n1" type="password" autocomplete="new-password"></div></div>
       <div class="field"><label for="m2">Neues Passwort wiederholen</label><div class="nx-password-wrap"><input id="m2" name="n2" type="password" autocomplete="new-password"></div></div></div>
@@ -529,7 +529,7 @@
             let hash = null, oldHash = null;
             if (pwNew) {
                 if (!x.old) return void (err.textContent = 'Bitte das bisherige Passwort eingeben.');
-                if (!strongPw(x.n1)) return void (err.textContent = 'Neues Passwort: mindestens 12 Zeichen mit Buchstaben und Zahlen.');
+                if (!strongPw(x.n1)) return void (err.textContent = NX.PW_RULES);
                 if (x.n1 !== x.n2) return void (err.textContent = 'Die neuen Passwörter stimmen nicht überein.');
                 oldHash = await NX.hash(x.old); hash = await NX.hashNew(x.n1);
                 if (!srv && oldHash !== A.hash) return void (err.textContent = 'Das bisherige Passwort ist falsch.');
