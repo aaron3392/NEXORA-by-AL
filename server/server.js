@@ -279,6 +279,48 @@ async function startSession(req, res, sess, ph, db) {
 }
 
 
+/* ---------- Zwei-Faktor: Passkeys (WebAuthn, mit Node-Bordmitteln, ohne Zusatzpakete) ---------- */
+const mfaRole = role => role === 'customer' ? 'customer' : 'staff';
+const mfaUid = (role, uid) => role === 'customer' ? String(uid) : String(uid).toLowerCase();
+const mfaId = raw => crypto.createHash('sha256').update('nx-mfa:' + raw).digest('hex');
+const rpOf = req => { const host = String(req.headers.host || '').toLowerCase(); if (!/^[a-z0-9.\-]+(:\d{1,5})?$/.test(host)) return null; const https = /https/.test(req.headers['x-forwarded-proto'] || ''); return { id: host.replace(/:\d+$/, ''), origin: (https ? 'https' : 'http') + '://' + host }; };
+async function mfaNew(kind, role, uid, data) {
+  const raw = crypto.randomBytes(32).toString('base64url'), ch = crypto.randomBytes(32).toString('base64url');
+  await pool.query('delete from mfa_tickets where exp < $1', [Date.now()]);
+  await pool.query('insert into mfa_tickets(id, kind, role, uid, challenge, data, exp) values($1,$2,$3,$4,$5,$6,$7)', [mfaId(raw), kind, mfaRole(role), mfaUid(role, uid), ch, data || '', Date.now() + 3e5]);
+  return { raw, ch };
+}
+async function mfaGet(kind, raw) {   /* Ticket holen; jeder Abruf zählt als Versuch (höchstens 5) */
+  if (typeof raw !== 'string' || raw.length < 20 || raw.length > 100) return null;
+  const r = await pool.query('update mfa_tickets set tries = tries + 1 where id=$1 and kind=$2 and exp>$3 and tries<5 returning id, role, uid, challenge, data', [mfaId(raw), kind, Date.now()]);
+  return r.rows[0] || null;
+}
+const mfaDrop = raw => pool.query('delete from mfa_tickets where id=$1', [mfaId(raw)]).catch(() => { });
+function webauthnClientOk(b64, type, challenge, rp) {
+  try { const cd = JSON.parse(Buffer.from(String(b64 || ''), 'base64url').toString('utf8')); return !!cd && cd.type === type && typeof cd.challenge === 'string' && safeEq(cd.challenge, challenge) && cd.origin === rp.origin && cd.crossOrigin !== true; } catch (e) { return false; }
+}
+function webauthnAuth(buf, rp) {   /* authenticatorData prüfen: richtige Domain, Anwesenheit (UP) und Verifizierung (UV) */
+  if (!Buffer.isBuffer(buf) || buf.length < 37) return null;
+  if (!crypto.timingSafeEqual(buf.subarray(0, 32), crypto.createHash('sha256').update(rp.id).digest())) return null;
+  const flags = buf[32]; if (!(flags & 1) || !(flags & 4)) return null;
+  return { flags, counter: buf.readUInt32BE(33) };
+}
+async function passkeyList(role, uid) { const r = await pool.query('select id from passkeys where role=$1 and uid=$2', [mfaRole(role), mfaUid(role, uid)]); return r.rows.map(x => x.id); }
+/* Nach richtigem Passwort: hat das Konto einen Passkey, kommt statt der Sitzung zuerst die Passkey-Abfrage */
+async function mfaGate(req, res, sess, ph, db) {
+  const ids = await passkeyList(sess.role, sess.uid);
+  if (!ids.length) return startSession(req, res, sess, ph, db);
+  const t = await mfaNew('login', sess.role, sess.uid, '');
+  await pool.query('update mfa_tickets set data=$1 where id=$2', [JSON.stringify({ sess, ph: encPh(t.raw, ph) }), mfaId(t.raw)]);
+  const rp = rpOf(req); if (!rp) return send(res, 400, { error: 'Anfrage nicht möglich.' });
+  return send(res, 200, { ok: false, mfa: true, ticket: t.raw, options: { challenge: t.ch, rpId: rp.id, allowCredentials: ids.map(id => ({ type: 'public-key', id })), userVerification: 'required', timeout: 120000 } });
+}
+async function storedPw(s) {
+  if (s.role === 'customer') { const row = await kvGet(DBKEY), c = row && (row.value.customers || []).find(x => x.id === s.uid); return c ? c.pwHash : ''; }
+  const a = (await getAdmins()).find(x => adminName(x) === String(s.uid).toLowerCase()); return a ? a.pw : '';
+}
+
+
 /* ---------- Sicherungen (täglich automatisch, außerdem manuell) ---------- */
 const BACKUP_KEYS = ['nx_accounting_v1', 'nexora_cal_reminders'], KEEP = { auto: 30, manual: 20, 'vor-wiederherstellung': 5 };
 async function makeBackup(kind) {
@@ -409,7 +451,7 @@ async function api(req, res, url) {
     if (!safeEq(c.resetCode, code)) { c.resetFails = Number(c.resetFails || 0) + 1; c.resetFailAt = Date.now(); await kvPut(DBKEY, db); return fail(); }
     if (!(await pwApproved(b.hash))) return send(res, 400, { ok: false, error: PW_MSG });
     c.pwHash = secure(b.hash); c.resetPending = false; delete c.resetCode; delete c.resetExp; delete c.resetFails; delete c.resetFailAt; await kvPut(DBKEY, db);
-    return startSession(req, res, { role: 'customer', uid: c.id }, b.hash, db);
+    return mfaGate(req, res, { role: 'customer', uid: c.id }, b.hash, db);
   });
   if (req.method === 'POST' && p === '/api/login') {
     if (limited('login:' + ip, 10, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
@@ -421,7 +463,63 @@ async function api(req, res, url) {
     else if (b.role === 'customer') { const c = (db.customers || []).find(x => String(x.email).toLowerCase() === String(b.user || '').toLowerCase()); if (c && c.pwHash && verifyPw(c.pwHash, b.hash) && c.role !== 'Mitarbeiter') { sess = { role: 'customer', uid: c.id }; if (!isSecured(c.pwHash)) { c.pwHash = secure(b.hash); await kvPut(DBKEY, db); } } }
     if (!sess) { const uk = 'loginu:' + String(b.role) + ':' + String(b.user || '').toLowerCase().slice(0, 100); if (limited(uk, 30, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' }); hit(uk); verifyPw(DUMMY_PW, String(b.hash || '')); return send(res, 401, { ok: false }); }
     unhit('login:' + ip);
-    return startSession(req, res, sess, b.hash, db);
+    return mfaGate(req, res, sess, b.hash, db);
+  }
+  if (req.method === 'POST' && p === '/api/login2') {   /* zweiter Schritt der Anmeldung: Passkey */
+    if (limited('mfa2:' + ip, 20, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
+    hit('mfa2:' + ip);
+    const b = await readBody(req, 2e4), rp = rpOf(req), t = rp && await mfaGet('login', b.ticket);
+    const bad = () => send(res, 401, { ok: false, error: 'Die Passkey-Bestätigung hat nicht geklappt.' });
+    if (!t) return bad();
+    let d; try { d = JSON.parse(t.data); } catch (e) { return bad(); }
+    const pk = (await pool.query('select id, pub, alg, counter from passkeys where id=$1 and role=$2 and uid=$3', [String(b.id || ''), t.role, t.uid])).rows[0];
+    if (!pk || !webauthnClientOk(b.clientDataJSON, 'webauthn.get', t.challenge, rp)) return bad();
+    const ad = Buffer.from(String(b.authenticatorData || ''), 'base64url'), au = webauthnAuth(ad, rp); if (!au) return bad();
+    if (Number(pk.counter) > 0 && au.counter <= Number(pk.counter)) return bad();
+    let ok = false;
+    try { ok = crypto.verify('sha256', Buffer.concat([ad, crypto.createHash('sha256').update(Buffer.from(String(b.clientDataJSON), 'base64url')).digest()]), crypto.createPublicKey({ key: Buffer.from(pk.pub, 'base64url'), format: 'der', type: 'spki' }), Buffer.from(String(b.signature || ''), 'base64url')); } catch (e) { }
+    if (!ok) return bad();
+    await mfaDrop(b.ticket); await pool.query('update passkeys set counter=$1, last=$2 where id=$3', [Math.max(au.counter, Number(pk.counter)), Date.now(), pk.id]);
+    const row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
+    unhit('login:' + ip);
+    return startSession(req, res, d.sess, decPh(b.ticket, d.ph), row.value);
+  }
+  let mm = p.match(/^\/api\/mfa(?:\/(.*))?$/);
+  if (mm) {   /* eigene Zwei-Faktor-Einstellungen (alle angemeldeten Rollen); Zurücksetzen nur durch Administratoren */
+    if (s.role === 'none') return send(res, 401, { error: 'Nicht angemeldet' });
+    const sub = mm[1] || '', mine = [mfaRole(s.role), mfaUid(s.role, s.uid)];
+    if (req.method === 'GET' && sub === '') { const r = await pool.query('select id, name, created, last from passkeys where role=$1 and uid=$2 order by created', mine); return send(res, 200, { passkeys: r.rows.map(x => ({ id: x.id, name: x.name, created: Number(x.created), last: x.last ? Number(x.last) : null })) }); }
+    if (req.method !== 'POST') return send(res, 405, { error: 'Nicht erlaubt' });
+    if (limited('mfa:' + ip, 30, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' }); hit('mfa:' + ip);
+    const b = await readBody(req, 2e4);
+    if (sub === 'reset') {   /* Konto entsperren, wenn jemand sein Gerät verloren hat */
+      if (s.role !== 'admin') return send(res, 403, { error: 'Nicht erlaubt' });
+      const kind = b.kind === 'customer' ? 'customer' : 'staff', uid = kind === 'customer' ? String(b.uid || '') : String(b.uid || '').toLowerCase(); if (!uid) return send(res, 400, { error: 'Konto fehlt.' });
+      const r = await pool.query('delete from passkeys where role=$1 and uid=$2', [kind, uid]); await pool.query('delete from mfa_tickets where role=$1 and uid=$2', [kind, uid]);
+      return send(res, 200, { ok: true, removed: r.rowCount || 0 });
+    }
+    if (!b.hash || typeof b.hash !== 'string' || !verifyPw(await storedPw(s), b.hash)) return send(res, 403, { error: 'Das Passwort ist nicht korrekt.' });
+    const rp = rpOf(req); if (!rp) return send(res, 400, { error: 'Anfrage nicht möglich.' });
+    if (sub === 'passkey/options') {
+      const ids = await passkeyList(s.role, s.uid); if (ids.length >= 10) return send(res, 400, { error: 'Es sind höchstens 10 Passkeys möglich.' });
+      const t = await mfaNew('reg', s.role, s.uid, '');
+      return send(res, 200, { ticket: t.raw, options: { challenge: t.ch, rp: { name: 'NEXORA', id: rp.id }, user: { id: crypto.createHash('sha256').update('nx-user:' + mine.join(':')).digest('base64url'), name: String(s.uid), displayName: String(s.name || s.uid) }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' }, attestation: 'none', excludeCredentials: ids.map(id => ({ type: 'public-key', id })), timeout: 120000 } });
+    }
+    if (sub === 'passkey/add') {
+      const t = await mfaGet('reg', b.ticket); if (!t || t.role !== mine[0] || t.uid !== mine[1]) return send(res, 400, { error: 'Die Anfrage ist abgelaufen. Bitte noch einmal versuchen.' });
+      const fail = () => send(res, 400, { error: 'Der Passkey konnte nicht gespeichert werden.' });
+      if (!webauthnClientOk(b.clientDataJSON, 'webauthn.create', t.challenge, rp)) return fail();
+      const ad = Buffer.from(String(b.authenticatorData || ''), 'base64url'), au = webauthnAuth(ad, rp); if (!au || !(au.flags & 0x40) || ad.length < 55) return fail();
+      const clen = ad.readUInt16BE(53), cid = ad.subarray(55, 55 + clen).toString('base64url'), alg = Number(b.alg);
+      if (!clen || cid !== b.id || cid.length > 1400 || (alg !== -7 && alg !== -257)) return fail();
+      let spki; try { spki = Buffer.from(String(b.publicKey || ''), 'base64url'); const k = crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' }); if (alg === -7 ? (k.asymmetricKeyType !== 'ec' || k.asymmetricKeyDetails.namedCurve !== 'prime256v1') : (k.asymmetricKeyType !== 'rsa' || k.asymmetricKeyDetails.modulusLength < 2048)) return fail(); } catch (e) { return fail(); }
+      if ((await passkeyList(s.role, s.uid)).length >= 10) return send(res, 400, { error: 'Es sind höchstens 10 Passkeys möglich.' });
+      if ((await pool.query('select 1 as x from passkeys where id=$1', [cid])).rows.length) return fail();
+      await pool.query('insert into passkeys(id, role, uid, pub, alg, counter, name, created) values($1,$2,$3,$4,$5,$6,$7,$8)', [cid, mine[0], mine[1], spki.toString('base64url'), alg, au.counter, String(b.name || 'Passkey').trim().slice(0, 40) || 'Passkey', Date.now()]);
+      await mfaDrop(b.ticket); return send(res, 200, { ok: true });
+    }
+    if (sub === 'passkey/remove') { const r = await pool.query('delete from passkeys where id=$1 and role=$2 and uid=$3', [String(b.id || ''), mine[0], mine[1]]); return send(res, 200, { ok: true, removed: r.rowCount || 0 }); }
+    return send(res, 404, { error: 'Nicht gefunden' });
   }
   if (req.method === 'POST' && p === '/api/setup') {
     if (limited('setup:' + ip, 10, 9e5)) return send(res, 429, { error: 'Zu viele Versuche.' });
@@ -443,6 +541,7 @@ async function api(req, res, url) {
       if (b.name !== undefined) a.name = String(b.name).trim().slice(0, 80);
       if (b.user !== undefined && String(b.user).trim() !== a.user) { const u = String(b.user).trim(); if (u.length < 3) return send(res, 400, { error: 'Benutzername: mindestens 3 Zeichen.' }); if (list.some(x => x !== a && adminName(x) === u.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); a.user = u; }
       await kvPut(ADMINS, list);
+      if (a.user.toLowerCase() !== old.toLowerCase()) await pool.query("update passkeys set uid=$1 where role='staff' and uid=$2", [a.user.toLowerCase(), old.toLowerCase()]);
       for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2 and token<>$3', [r, old.toLowerCase(), s.token || '']);   /* andere Geräte müssen sich neu anmelden */
       await pool.query('update sessions set uid=$1, ph=$2 where token=$3', [a.user, encPh(s.raw, b.hash || s.ph || ''), s.token || '']);
       return send(res, 200, { ok: true, user: a.user, name: a.name || '' });
@@ -456,7 +555,7 @@ async function api(req, res, url) {
     if (req.method === 'GET' && !am[1]) return send(res, 200, { admins: list.map(pub), me: s.uid, areas: Object.keys(AREAS) });
     if (req.method === 'POST' && !am[1]) { const b = await readBody(req, 1e5), user = String(b.user || '').trim(); if (user.length < 3 || !b.hash) return send(res, 400, { error: 'Benutzername oder Passwort fehlt.' }); if (list.some(a => adminName(a) === user.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); const emp = b.role === 'employee'; list.push({ user, name: String(b.name || '').trim().slice(0, 80), role: emp ? 'employee' : 'admin', perms: emp ? cleanPerms(b.perms) : [], status: 'aktiv', pw: secure(b.hash), created: Date.now() }); await kvPut(ADMINS, list); return send(res, 200, { ok: true }); }
     const isLastAdmin = u => { const a = list.find(x => adminName(x) === u); return a && a.role !== 'employee' && a.status !== 'gesperrt' && list.filter(x => x.role !== 'employee' && x.status !== 'gesperrt').length <= 1; };
-    if (req.method === 'DELETE' && am[1]) { const u = decodeURIComponent(am[1]).toLowerCase(); if (u === String(s.uid).toLowerCase()) return send(res, 400, { error: 'Das eigene Konto kann nicht gelöscht werden.' }); if (isLastAdmin(u)) return send(res, 400, { error: 'Der letzte Administrator kann nicht gelöscht werden.' }); const n = list.filter(a => adminName(a) !== u); if (n.length === list.length) return send(res, 404, { error: 'Unbekannt' }); await kvPut(ADMINS, n); for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2', [r, u]); return send(res, 200, { ok: true }); }
+    if (req.method === 'DELETE' && am[1]) { const u = decodeURIComponent(am[1]).toLowerCase(); if (u === String(s.uid).toLowerCase()) return send(res, 400, { error: 'Das eigene Konto kann nicht gelöscht werden.' }); if (isLastAdmin(u)) return send(res, 400, { error: 'Der letzte Administrator kann nicht gelöscht werden.' }); const n = list.filter(a => adminName(a) !== u); if (n.length === list.length) return send(res, 404, { error: 'Unbekannt' }); await kvPut(ADMINS, n); await pool.query("delete from passkeys where role='staff' and uid=$1", [u]); for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2', [r, u]); return send(res, 200, { ok: true }); }
     if (req.method === 'PUT' && am[1]) {
       const u = decodeURIComponent(am[1]).toLowerCase(), b = await readBody(req, 1e5), a = list.find(x => adminName(x) === u); if (!a) return send(res, 404, { error: 'Unbekannt' });
       const self = u === String(s.uid).toLowerCase(), wantRole = b.role === 'employee' ? 'employee' : (b.role === 'admin' ? 'admin' : (a.role === 'employee' ? 'employee' : 'admin'));
@@ -468,6 +567,7 @@ async function api(req, res, url) {
       a.role = wantRole; a.perms = wantRole === 'employee' ? cleanPerms(b.perms !== undefined ? b.perms : a.perms) : []; if (b.status) a.status = b.status === 'gesperrt' ? 'gesperrt' : 'aktiv';
       if (b.hash) { if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); a.pw = secure(b.hash); }
       await kvPut(ADMINS, list);
+      if (renamed) await pool.query("update passkeys set uid=$1 where role='staff' and uid=$2", [a.user.toLowerCase(), u]);
       if (b.hash || a.status === 'gesperrt' || renamed) for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2 and token<>$3', [r, u, s.token || '']);
       if (renamed && self) await pool.query('update sessions set uid=$1 where token=$2', [a.user, s.token || '']);   /* Rechte und Rolle stammen bei jeder Anfrage aus dem Konto */
       return send(res, 200, { ok: true });

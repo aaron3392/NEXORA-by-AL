@@ -48,13 +48,23 @@
         Storage.prototype.setItem = function (k, v) { rawSet.call(this, k, v); if (this === localStorage && SYNC_KEY(k)) { dirty.add(k); if (timer) clearTimeout(timer); timer = setTimeout(flush, 250); } };
         const post = (url, body, sync) => { if (sync) { const x = new XMLHttpRequest(); x.open('POST', url, false); x.setRequestHeader('Content-Type', 'application/json'); try { x.send(JSON.stringify(body || {})); } catch (e) { } return x; } return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(body || {}) }); };
         /* Serverseitige Anmeldung: bei Erfolg wird die Datenansicht dieser Rolle in NX.db geladen (gleiches Objekt, bleibt für Seitenlogik gültig). */
-        BE.login = async (role, user, hash) => {
+        /* Passkey-Abfrage (zweiter Schritt der Anmeldung), wenn das Konto einen Passkey hat */
+        BE.mfa = async j => {
             try {
-                const r = await post('/api/login', { role, user, hash }); if (!r.ok) return false; const j = await r.json(); return BE.take(j);
+                if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('kein Passkey');
+                const o = j.options, cred = await navigator.credentials.get({ publicKey: { challenge: NX.b64u.dec(o.challenge), rpId: o.rpId, allowCredentials: (o.allowCredentials || []).map(c => ({ type: 'public-key', id: NX.b64u.dec(c.id) })), userVerification: 'required', timeout: o.timeout } });
+                const rs = cred.response, r = await post('/api/login2', { ticket: j.ticket, id: NX.b64u.enc(cred.rawId), clientDataJSON: NX.b64u.enc(rs.clientDataJSON), authenticatorData: NX.b64u.enc(rs.authenticatorData), signature: NX.b64u.enc(rs.signature) });
+                if (!r.ok) throw new Error('abgelehnt'); return BE.take(await r.json());
+            } catch (e) { BE.mfaFail = true; return false; }
+        };
+        BE.login = async (role, user, hash) => {
+            BE.mfaFail = false;
+            try {
+                const r = await post('/api/login', { role, user, hash }); if (!r.ok) return false; const j = await r.json(); if (j.mfa) return BE.mfa(j); return BE.take(j);
             } catch (e) { return false; }
         };
         BE.activate = async (email, code, hash) => {
-            try { const r = await post('/api/activate', { email, code, hash }); const j = await r.json().catch(() => ({})); if (!r.ok) return { ok: false, error: j.error || 'Aktivierung nicht möglich.' }; return { ok: BE.take(j) }; } catch (e) { return { ok: false, error: 'Keine Verbindung zum Server.' }; }
+            try { const r = await post('/api/activate', { email, code, hash }); const j = await r.json().catch(() => ({})); if (!r.ok) return { ok: false, error: j.error || 'Aktivierung nicht möglich.' }; if (j.mfa) { BE.mfaFail = false; const ok = await BE.mfa(j); return ok ? { ok: true } : { ok: false, error: 'Die Passkey-Bestätigung hat nicht geklappt.' }; } return { ok: BE.take(j) }; } catch (e) { return { ok: false, error: 'Keine Verbindung zum Server.' }; }
         };
         BE.take = j => {
             try {
@@ -84,7 +94,7 @@
             const pr = await BE.probe(email);
             if (pr && pr.reset) { NX.resetProbe = { email: email.toLowerCase(), id: pr.id }; if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true })); return; }   /* Passwort mit Aktivierungscode festlegen (Portal-Skript) */
             const ok = await BE.login('customer', email, await NX.hash(pw));
-            if (!ok) { const er = f.querySelector('#lerr'); if (er) er.textContent = 'E-Mail-Adresse oder Passwort ist falsch.'; return; }
+            if (!ok) { const er = f.querySelector('#lerr'); if (er) er.textContent = BE.mfaFail ? 'Die Passkey-Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'E-Mail-Adresse oder Passwort ist falsch.'; return; }
             if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true }));
         }, true);
         /* Zurück im Tab: neue Daten vom Server übernehmen (nur wenn gerade nichts bearbeitet wird) */
@@ -198,6 +208,32 @@
         return 'f' + h;
     } };
     /* Neues Passwort: erst vom Server auf die Regeln prüfen lassen (Klartext nur über HTTPS, wird nicht gespeichert), dann den Hash liefern */
+    /* Base64url (für Passkeys) */
+    NX.b64u = { enc: b => { const u = new Uint8Array(b); let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }, dec: t => { t = String(t).replace(/-/g, '+').replace(/_/g, '/'); t += '==='.slice((t.length + 3) % 4); const s = atob(t), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u.buffer; } };
+    /* Passkeys verwalten (Fingerabdruck / Face ID): Anzeige, Hinzufügen, Entfernen – für Kunden, Mitarbeiter und Administratoren */
+    NX.mfaPanel = function (box) {
+        if (!(NX.backend && NX.backend.on)) return;
+        const api = (m, url, body) => fetch(url, { method: m, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(r => r.json().catch(() => ({})).then(j => ({ ok: r.ok, j })), () => ({ ok: false, j: { error: 'Server nicht erreichbar.' } }));
+        const id = 'mf' + Math.random().toString(36).slice(2, 7), can = !!(window.PublicKeyCredential && navigator.credentials);
+        box.innerHTML = `<h3>Passkey (Fingerabdruck / Face ID)</h3><p class="mut">Mit einem Passkey bestätigst du jede Anmeldung zusätzlich mit Fingerabdruck, Gesichtserkennung oder der Bildschirmsperre deines Geräts.</p><ul class="mut" data-l></ul>${can ? `<div class="field"><label for="${id}p">Dein Passwort (zur Bestätigung)</label><div class="nx-password-wrap"><input id="${id}p" type="password" autocomplete="current-password"></div></div><div class="field"><label for="${id}n">Name des Geräts</label><input id="${id}n" value="Mein Gerät" maxlength="40"></div><button type="button" class="btn" data-add>Passkey hinzufügen</button>` : '<p class="mut">Dieser Browser unterstützt keine Passkeys.</p>'}<p class="err" role="alert" data-e></p>`;
+        const L = box.querySelector('[data-l]'), E = box.querySelector('[data-e]'), P = box.querySelector('#' + id + 'p');
+        const fmt = t => t ? new Date(t).toLocaleDateString('de-AT') : '–';
+        const load = async () => { const r = await api('GET', '/api/mfa'); const a = (r.j.passkeys || []); L.innerHTML = a.length ? a.map(k => `<li>${NX.esc(k.name || 'Passkey')} · eingerichtet ${fmt(k.created)} · zuletzt ${fmt(k.last)} <button type="button" class="btn ghost" data-rm="${NX.esc(k.id)}">Entfernen</button></li>`).join('') : '<li>Noch kein Passkey eingerichtet.</li>'; };
+        const pwHash = async () => { if (!P || !P.value) { E.textContent = 'Bitte dein Passwort eingeben.'; return null; } return NX.hash(P.value); };
+        box.addEventListener('click', async ev => {
+            const rm = ev.target.closest && ev.target.closest('[data-rm]'), add = ev.target.closest && ev.target.closest('[data-add]'); if (!rm && !add) return;
+            E.textContent = ''; const hash = await pwHash(); if (!hash) return;
+            if (rm) { const r = await api('POST', '/api/mfa/passkey/remove', { hash, id: rm.getAttribute('data-rm') }); if (!r.ok) { E.textContent = r.j.error || 'Nicht möglich.'; return; } NX.toast('Passkey entfernt.'); load(); return; }
+            try {
+                const r = await api('POST', '/api/mfa/passkey/options', { hash }); if (!r.ok) { E.textContent = r.j.error || 'Nicht möglich.'; return; }
+                const o = r.j.options, cred = await navigator.credentials.create({ publicKey: { challenge: NX.b64u.dec(o.challenge), rp: o.rp, user: { id: NX.b64u.dec(o.user.id), name: o.user.name, displayName: o.user.displayName }, pubKeyCredParams: o.pubKeyCredParams, authenticatorSelection: o.authenticatorSelection, attestation: 'none', excludeCredentials: (o.excludeCredentials || []).map(c => ({ type: 'public-key', id: NX.b64u.dec(c.id) })), timeout: o.timeout } });
+                const rs = cred.response; if (!rs.getPublicKey || !rs.getAuthenticatorData) { E.textContent = 'Dieser Browser ist zu alt für Passkeys.'; return; }
+                const a = await api('POST', '/api/mfa/passkey/add', { hash, ticket: r.j.ticket, name: (box.querySelector('#' + id + 'n').value || 'Passkey'), id: NX.b64u.enc(cred.rawId), clientDataJSON: NX.b64u.enc(rs.clientDataJSON), authenticatorData: NX.b64u.enc(rs.getAuthenticatorData()), publicKey: NX.b64u.enc(rs.getPublicKey()), alg: rs.getPublicKeyAlgorithm() });
+                if (!a.ok) { E.textContent = a.j.error || 'Nicht möglich.'; return; } P.value = ''; NX.toast('Passkey eingerichtet.'); load();
+            } catch (e) { E.textContent = 'Der Passkey wurde nicht eingerichtet (abgebrochen oder nicht möglich).'; }
+        });
+        load();
+    };
     NX.hashNew = async (pw) => { const h = await NX.hash(pw); if (NX.backend && NX.backend.on) { try { const r = await fetch('/api/pwapprove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ pw }) }); if (!r.ok) { const j = await r.json().catch(() => ({})); if (NX.toast) NX.toast(j.error || 'Das Passwort erfüllt die Regeln nicht.'); } } catch (e) { } } return h; };
     NX.guard = fn => { let b = false; return async (...a) => { if (b) {
         /* Doppelklick-Schutz: Das native Absenden muss trotzdem verhindert werden, sonst lädt die Seite neu und die Eingaben landen in der URL. */
@@ -504,7 +540,7 @@
             head(false);
             root.innerHTML = `<div class="center"><form class="card login" id="lf" novalidate><h2>${o.title}</h2><div class="field"><label for="lu">Benutzername</label><input id="lu" name="u" autocomplete="username"></div><div class="field"><label for="lp">Passwort</label><div class="nx-password-wrap"><input id="lp" name="p" type="password" autocomplete="current-password"></div></div><p class="err" id="le" role="alert"></p><button class="btn" type="submit">Anmelden</button></form></div>`;
             const f = NX.$('#lf');
-            f.onsubmit = async (e) => { e.preventDefault(); const u = f.u.value.trim(), h = await NX.hash(f.p.value); if (BE.on && !(await BE.login('admin', u, h))) { NX.$('#le').textContent = 'Benutzername oder Passwort ist falsch.'; return; } if (NX.db.auth && u === NX.db.auth.user && h === NX.db.auth.hash) {
+            f.onsubmit = async (e) => { e.preventDefault(); const u = f.u.value.trim(), h = await NX.hash(f.p.value); if (BE.on && !(await BE.login('admin', u, h))) { NX.$('#le').textContent = BE.mfaFail ? 'Die Passkey-Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'Benutzername oder Passwort ist falsch.'; return; } if (NX.db.auth && u === NX.db.auth.user && h === NX.db.auth.hash) {
                 NX.sess.set(o.role, u);
                 app();
             }

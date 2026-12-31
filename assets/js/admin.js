@@ -200,7 +200,7 @@
       <div class="acts"><button class="btn" type="submit">${isNew ? 'Benutzer anlegen' : 'Änderungen speichern'}</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button></div>
     </form>
     ${c.resetPending && c.resetCode ? `<p class="note">Aktivierungscode für den Kunden: <b>${esc(c.resetCode)}</b> (gültig bis ${new Date(c.resetExp || 0).toLocaleDateString('de-AT')}). Bitte dem Kunden mitteilen, er braucht ihn beim ersten Anmelden im Kundenportal.</p>` : ''}
-    ${isNew ? '' : `<div class="acts"><button type="button" class="btn ghost sm" data-reset>Passwort zurücksetzen</button><button type="button" class="btn ghost sm" data-delete>Benutzer archivieren (30 Tage)</button></div>`}
+    ${isNew ? '' : `<div class="acts"><button type="button" class="btn ghost sm" data-reset>Passwort zurücksetzen</button>${NX.backend && NX.backend.on ? '<button type="button" class="btn ghost sm" data-mfa-reset>Passkeys zurücksetzen</button>' : ''}<button type="button" class="btn ghost sm" data-delete>Benutzer archivieren (30 Tage)</button></div>`}
   `, { wide: true });
         const f = NX.$('form', m.body);
         f.onsubmit = NX.guard(async (e) => {
@@ -245,6 +245,8 @@
             done();
         });
         NX.$('[data-cancel]', m.body).onclick = m.close;
+        const mfaReset = NX.$('[data-mfa-reset]', m.body);
+        if (mfaReset) mfaReset.onclick = async () => { if (!await NX.confirm('Alle Passkeys dieses Kunden entfernen? Der Kunde kann danach einen neuen Passkey einrichten (zum Beispiel nach einem verlorenen Handy).', 'Zurücksetzen')) return; const r = await sapi('POST', '/api/mfa/reset', { kind: 'customer', uid: c.id }); if (!r.ok) { NX.toast(r.j.error || 'Nicht möglich.'); return; } NX.log('Passkeys zurückgesetzt: Kunde ' + c.id); NX.toast('Passkeys wurden zurückgesetzt.'); };
         const reset = NX.$('[data-reset]', m.body);
         if (reset)
             reset.onclick = async () => {
@@ -315,6 +317,7 @@
         const f = NX.$('form', m.body), err = NX.$('.err', f), roleSel = f.role;
         roleSel.onchange = () => { NX.$('.nx-perms', f).hidden = roleSel.value === 'admin'; };
         NX.$('[data-cancel]', f).onclick = () => m.close();
+        if (!isNew && NX.backend && NX.backend.on) { const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'btn ghost sm'; rb.textContent = 'Passkeys zurücksetzen'; rb.onclick = async () => { if (!await NX.confirm(`Alle Passkeys von „${a.user}“ entfernen? Die Person kann danach einen neuen Passkey einrichten.`, 'Zurücksetzen')) return; const r = await sapi('POST', '/api/mfa/reset', { kind: 'staff', uid: a.user }); err.textContent = r.ok ? '' : (r.j.error || 'Nicht möglich.'); if (r.ok) { NX.log('Passkeys zurückgesetzt: ' + a.user); NX.toast('Passkeys wurden zurückgesetzt.'); } }; const ac = NX.$('.acts', f); if (ac) ac.appendChild(rb); }
         const del = NX.$('[data-del]', f);
         if (del) del.onclick = async () => { if (!await NX.confirm(`Konto „${a.user}“ endgültig löschen? Die Person kann sich danach nicht mehr anmelden.`, 'Löschen')) return; const r = await sapi('DELETE', '/api/admins/' + encodeURIComponent(a.user)); if (!r.ok) { err.textContent = r.j.error || 'Nicht möglich.'; return; } NX.log('Konto gelöscht: ' + a.user); NX.toast('Konto gelöscht.'); m.close(); done(); };
         f.onsubmit = NX.guard(async (e) => {
@@ -516,6 +519,7 @@
       <p class="err" role="alert"></p>
       <div class="acts"><button class="btn" type="submit">Speichern</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button><button type="button" class="btn ghost" data-logout style="margin-left:auto">Abmelden</button></div></form>`);
         const f = NX.$('form', m.body), err = NX.$('.err', f);
+        { const mb = document.createElement('div'); mb.className = 'nx-mfa'; mb.style.marginTop = '1.2rem'; m.body.appendChild(mb); NX.mfaPanel(mb); }
         NX.$('[data-cancel]', f).onclick = () => m.close();
         NX.$('[data-logout]', f).onclick = () => { m.close(); const l = NX.$('#lo'); if (l) l.click(); };
         f.onsubmit = NX.guard(async (e) => {
