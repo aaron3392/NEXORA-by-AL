@@ -253,7 +253,7 @@ function mergePublic(S, C, ip, okPw) {
     if (!c || !c.id || !c.email) return;
     if (c.pwHash && !(okPw && okPw.has(c.pwHash))) return;   /* nur Passwörter, die der Server geprüft hat */
     {   /* Die öffentliche Ansicht kennt keine Kunden: eine vom Browser vergebene Kundennummer kann daher schon belegt sein – dann vergibt der Server eine freie. */
-      if ((out.customers || []).some(x => String(x.email).toLowerCase() === String(c.email).toLowerCase())) return; if (limited('reg:' + ip, 5, 36e5)) return; hit('reg:' + ip); const nc = {}; ['id', 'first', 'last', 'email', 'phone', 'street', 'no', 'zip', 'city', 'country', 'created'].forEach(k => { nc[k] = typeof c[k] === 'string' ? c[k].slice(0, 120) : ''; }); if (!nc.id || (out.customers || []).some(x => x.id === nc.id)) nc.id = nextFreeId(out.customers || [], '', 'K'); out.customers.push(Object.assign(nc, { role: 'Kunde', status: 'aktiv', resetPending: false }, typeof c.pwHash === 'string' && c.pwHash ? { pwHash: secure(c.pwHash) } : {})); }
+      if ((out.customers || []).some(x => String(x.email).toLowerCase() === String(c.email).toLowerCase())) return; if (limited('reg:' + ip, 5, 36e5)) return; hit('reg:' + ip); const nc = {}; ['id', 'first', 'last', 'email', 'phone', 'street', 'no', 'zip', 'city', 'country', 'created'].forEach(k => { nc[k] = typeof c[k] === 'string' ? c[k].slice(0, 120) : ''; }); if (!nc.id || (out.customers || []).some(x => x.id === nc.id)) nc.id = nextFreeId(out.customers || [], '', 'K'); out.customers.push(Object.assign(nc, { role: 'Kunde', status: 'aktiv', resetPending: false }, typeof c.pwHash === 'string' && c.pwHash ? { pwHash: secure(c.pwHash) } : {})); if (mailOn() && okMail(nc.email)) REGQ.push({ id: nc.id, email: nc.email, first: nc.first }); }
   });
   const known = new Set((out.inquiries || []).map(i => i.id));
   (C.inquiries || []).filter(i => i && i.subject && !known.has(i.id) && i.first && i.email).slice(0, 3).forEach(i => { if (limited('inq:' + ip, 20, 36e5)) return; hit('inq:' + ip); out.inquiries.push(Object.assign(normInq(i), { customerId: i.customerId && (out.customers || []).some(c => c.id === i.customerId) ? '' : (i.customerId || '') })); });
@@ -339,13 +339,50 @@ async function recoveryNew(role, uid) {
   return out;
 }
 /* Nach richtigem Passwort: hat das Konto einen Passkey, kommt statt der Sitzung zuerst die Passkey-Abfrage */
+/* ---------- E-Mail (Brevo, kostenloser Tarif): Einstellungen nur über Umgebungsvariablen ---------- */
+const mailOn = () => !!(process.env.BREVO_API_KEY && process.env.MAIL_FROM);
+const sha = x => crypto.createHash('sha256').update(x).digest('hex');
+const okMail = e => typeof e === 'string' && e.length <= 120 && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(e);
+const maskMail = e => { const [u, d] = String(e).split('@'); return (u.slice(0, 1) + '***@' + d); };
+async function sendMail(to, subject, lines) {   /* true = von Brevo angenommen */
+  if (!mailOn() || !okMail(to)) return false;
+  const html = '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#222">' + lines.map(l => '<p>' + String(l).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/(https?:\/\/[^\s]+)/g, '<a href="$1">$1</a>') + '</p>').join('') + '</div>';
+  try {
+    const r = await fetch(process.env.BREVO_URL || 'https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ sender: { email: process.env.MAIL_FROM, name: process.env.MAIL_FROM_NAME || 'NEXORA by AL' }, to: [{ email: to }], subject, htmlContent: html, textContent: lines.join('\n\n') }), signal: AbortSignal.timeout(10000) });
+    if (!r.ok) console.log('Mailversand abgelehnt:', r.status);
+    return r.ok;
+  } catch (e) { console.log('Mailversand fehlgeschlagen:', String(e && e.message || e).slice(0, 80)); return false; }
+}
+async function mailAddr(role, uid, db) {   /* Adresse für den Mail-Code: Kunde = Kunden-E-Mail, Mitarbeiter/Admin = eigene Adresse am Konto */
+  if (role === 'customer') { const c = (db && db.customers || []).find(x => x.id === uid); return c && okMail(c.email) ? c.email : ''; }
+  const a = (await getAdmins()).find(x => adminName(x) === String(uid).toLowerCase()); return a && okMail(a.email) ? a.email : '';
+}
+async function mfaMailSend(raw, role, uid, to) {   /* sendet einen 6-stelligen Code (10 Minuten gültig) und merkt sich nur den Hash im Ticket */
+  const k = 'mailcode:' + role + ':' + uid; if (limited(k, 5, 36e5)) return 'limit'; hit(k);
+  const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0'), id = mfaId(raw);
+  const r = await pool.query('select data from mfa_tickets where id=$1', [id]); if (!r.rows[0]) return 'fail';
+  let d; try { d = JSON.parse(r.rows[0].data); } catch (e) { return 'fail'; }
+  d.mc = { h: sha('nx-mc:' + raw + ':' + code), exp: Date.now() + 6e5 };
+  await pool.query('update mfa_tickets set data=$1 where id=$2', [JSON.stringify(d), id]);
+  return (await sendMail(to, 'Dein Anmeldecode: ' + code, ['Dein Code für die Anmeldung bei NEXORA by AL lautet:', code, 'Er gilt 10 Minuten. Wenn du dich nicht anmelden wolltest, ändere bitte dein Passwort und melde dich bei uns.'])) ? 'ok' : 'fail';
+}
+async function confirmSend(cid, email, first, force) {   /* Bestätigungslink für die Registrierung */
+  const r = await pool.query('select last_sent from email_confirm where cid=$1', [cid]); if (!r.rows[0]) return false;
+  if (!force && Date.now() - Number(r.rows[0].last_sent) < 6e5) return false;
+  const tok = crypto.randomBytes(24).toString('base64url');
+  await pool.query('update email_confirm set h=$1, exp=$2, last_sent=$3 where cid=$4', [sha('nx-cf:' + tok), Date.now() + 48 * 36e5, Date.now(), cid]);
+  return sendMail(email, 'Bitte bestätige deine E-Mail-Adresse', ['Hallo ' + (first || '') + ',', 'vielen Dank für deine Registrierung bei NEXORA by AL. Bitte bestätige deine E-Mail-Adresse mit diesem Link (48 Stunden gültig):', (PUBLIC_URL || '') + '/api/confirm?t=' + tok, 'Wenn du dich nicht registriert hast, kannst du diese Nachricht ignorieren.']);
+}
+let REGQ = [];
+async function regFlush() { const q = REGQ; REGQ = []; for (const c of q) { await pool.query('insert into email_confirm(cid,h,exp,last_sent) values($1,$2,$3,0) on conflict (cid) do nothing', [c.id, '', 0]); await confirmSend(c.id, c.email, c.first, true); } }
 async function mfaGate(req, res, sess, ph, db) {
-  const ids = await passkeyList(sess.role, sess.uid), app = await totpActive(sess.role, sess.uid);
-  if (!ids.length && !app) return startSession(req, res, sess, ph, db);
+  const ids = await passkeyList(sess.role, sess.uid), app = await totpActive(sess.role, sess.uid), mail = mailOn() ? await mailAddr(sess.role, sess.uid, db) : '';
+  if (!ids.length && !app && !mail) return startSession(req, res, sess, ph, db);
   const t = await mfaNew('login', sess.role, sess.uid, '');
   await pool.query('update mfa_tickets set data=$1 where id=$2', [JSON.stringify({ sess, ph: encPh(t.raw, ph) }), mfaId(t.raw)]);
   const rp = rpOf(req); if (!rp) return send(res, 400, { error: 'Anfrage nicht möglich.' });
-  return send(res, 200, { ok: false, mfa: true, methods: (ids.length ? ['passkey'] : []).concat(app ? ['totp'] : []), ticket: t.raw, options: { challenge: t.ch, rpId: rp.id, allowCredentials: ids.map(id => ({ type: 'public-key', id })), userVerification: 'required', timeout: 120000 } });
+  if (mail && !ids.length && !app) { const m = await mfaMailSend(t.raw, sess.role, sess.uid, mail); if (m !== 'ok') { await mfaDrop(t.raw); return send(res, m === 'limit' ? 429 : 503, { ok: false, error: m === 'limit' ? 'Zu viele Codes angefordert. Bitte später erneut versuchen.' : 'Der Code konnte nicht per E-Mail gesendet werden. Bitte später erneut versuchen.' }); } }
+  return send(res, 200, { ok: false, mfa: true, mailTo: mail ? maskMail(mail) : '', methods: (ids.length ? ['passkey'] : []).concat(app ? ['totp'] : []).concat(mail ? ['mail'] : []), ticket: t.raw, options: { challenge: t.ch, rpId: rp.id, allowCredentials: ids.map(id => ({ type: 'public-key', id })), userVerification: 'required', timeout: 120000 } });
 }
 async function storedPw(s) {
   if (s.role === 'customer') { const row = await kvGet(DBKEY), c = row && (row.value.customers || []).find(x => x.id === s.uid); return c ? c.pwHash : ''; }
@@ -444,8 +481,9 @@ async function api(req, res, url) {
       out = Number(b.base) === Number(row.rev) ? cand : mergeAdmin(S, cand, Number(b.base) || 0); delete out.auth;
     }
     else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph, await pwApproved(((isArr(C.customers) ? C.customers : []).find(c => c && c.id === s.uid) || {}).pwHash)), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); const was = (S.customers || []).find(c => c.id === s.uid); if (me && was && me.pwHash !== was.pwHash) { await pool.query('update sessions set ph=$1 where token=$2', [encPh(s.raw, cc.pwHash), s.token]); await pool.query('delete from sessions where role=$1 and uid=$2 and token<>$3', ['customer', s.uid, s.token]); } }
-    else { const okPw = new Set(); for (const c of (isArr(C.customers) ? C.customers : []).slice(0, 5)) if (c && typeof c.pwHash === 'string' && await pwApproved(c.pwHash)) okPw.add(c.pwHash); out = stampNew(S, mergePublic(S, C, ip, okPw), Number(row.rev) + 1); }
-    return send(res, 200, { ok: true, rev: await kvPut(DBKEY, out) });
+    else { const okPw = new Set(); for (const c of (isArr(C.customers) ? C.customers : []).slice(0, 5)) if (c && typeof c.pwHash === 'string' && await pwApproved(c.pwHash)) okPw.add(c.pwHash); REGQ = []; out = stampNew(S, mergePublic(S, C, ip, okPw), Number(row.rev) + 1); }
+    const rev = await kvPut(DBKEY, out); if (REGQ.length) await regFlush().catch(() => { });
+    return send(res, 200, { ok: true, rev });
   }); }
   let m = p.match(/^\/api\/kv\/([A-Za-z0-9_]+)$/);
   if (m && req.method === 'PUT') {
@@ -471,6 +509,12 @@ async function api(req, res, url) {
     const ok = !!(c && c.resetPending && c.status === 'aktiv' && c.resetCode && Number(c.resetExp || 0) > Date.now());
     return send(res, 200, ok ? { reset: true } : { reset: false });
   }
+  if (req.method === 'GET' && p === '/api/confirm') {   /* Link aus der Bestätigungsmail */
+    if (limited('cf:' + ip, 30, 9e5)) return send(res, 429, { error: 'Zu viele Versuche.' }); hit('cf:' + ip);
+    const t = String(url.searchParams.get('t') || ''), r = t.length >= 20 && t.length <= 80 ? await pool.query('delete from email_confirm where h=$1 and exp>$2 returning cid', [sha('nx-cf:' + t), Date.now()]) : { rows: [] };
+    const okc = r.rows.length > 0, pg = '<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>E-Mail-Bestätigung</title></head><body style="font-family:Arial,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem;line-height:1.5"><h1>' + (okc ? 'E-Mail-Adresse bestätigt' : 'Link ungültig oder abgelaufen') + '</h1><p>' + (okc ? 'Vielen Dank. Du kannst dich jetzt im Kundenportal anmelden.' : 'Bitte melde dich im Kundenportal an. Dort senden wir dir einen neuen Link.') + '</p><p><a href="/kundenportal.html">Zum Kundenportal</a></p></body></html>';
+    res.writeHead(okc ? 200 : 400, Object.assign({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }, SEC)); return res.end(pg);
+  }
   if (req.method === 'POST' && p === '/api/activate') return await withLock(async () => {
     /* Kundenkonto aktivieren: Passwort festlegen nur mit dem vom Admin mitgeteilten Aktivierungscode */
     if (limited('act:' + ip, 15, 9e5)) return send(res, 429, { error: 'Zu viele Versuche. Bitte später erneut versuchen.' });
@@ -483,6 +527,7 @@ async function api(req, res, url) {
     if (!safeEq(c.resetCode, code)) { c.resetFails = Number(c.resetFails || 0) + 1; c.resetFailAt = Date.now(); await kvPut(DBKEY, db); return fail(); }
     if (!(await pwApproved(b.hash))) return send(res, 400, { ok: false, error: PW_MSG });
     c.pwHash = secure(b.hash); c.resetPending = false; delete c.resetCode; delete c.resetExp; delete c.resetFails; delete c.resetFailAt; await kvPut(DBKEY, db);
+    await pool.query('delete from email_confirm where cid=$1', [c.id]);   /* Der Aktivierungscode kam vom Admin: die Adresse gilt damit als bestätigt */
     return mfaGate(req, res, { role: 'customer', uid: c.id }, b.hash, db);
   });
   if (req.method === 'POST' && p === '/api/login') {
@@ -496,7 +541,12 @@ async function api(req, res, url) {
     if (b.role === 'admin') { const a = (await getAdmins()).find(x => adminName(x) === String(b.user || '').toLowerCase()); if (a && a.status !== 'gesperrt' && verifyPw(a.pw, b.hash)) sess = { role: a.role === 'employee' ? 'employee' : 'admin', uid: a.user, name: a.name || '', perms: a.role === 'employee' ? cleanPerms(a.perms) : null }; }
     else if (b.role === 'customer') { const c = (db.customers || []).find(x => String(x.email).toLowerCase() === String(b.user || '').toLowerCase()); if (c && c.pwHash && verifyPw(c.pwHash, b.hash) && c.role !== 'Mitarbeiter') { sess = { role: 'customer', uid: c.id }; if (!isSecured(c.pwHash)) { c.pwHash = secure(b.hash); await kvPut(DBKEY, db); } } }
     if (!sess) { hit(uk); verifyPw(DUMMY_PW, String(b.hash || '')); const left = LOCK_MAX - failsOf(uk); return send(res, 401, { ok: false, left: Math.max(0, left), locked: left <= 0, error: leftMsg(b.role === 'customer' ? 'E-Mail-Adresse oder Passwort ist falsch.' : 'Benutzername oder Passwort ist falsch.', left) }); }
-    clearHits(uk); unhit('login:' + ip);
+    clearHits(uk);
+    if (sess.role === 'customer' && mailOn() && (await pool.query('select 1 from email_confirm where cid=$1', [sess.uid])).rows[0]) {   /* Registrierung noch nicht per E-Mail bestätigt */
+      const c = (db.customers || []).find(x => x.id === sess.uid); if (c) await confirmSend(c.id, c.email, c.first, false).catch(() => { });
+      return send(res, 403, { ok: false, unconfirmed: true, error: 'Bitte bestätige zuerst deine E-Mail-Adresse mit dem Link, den wir dir geschickt haben (auch im Spam-Ordner nachsehen). Falls nötig, haben wir ihn soeben erneut gesendet.' });
+    }
+    unhit('login:' + ip);
     return mfaGate(req, res, sess, b.hash, db);
   }
   if (req.method === 'POST' && p === '/api/login2') {   /* zweiter Schritt der Anmeldung: Passkey */
@@ -506,9 +556,15 @@ async function api(req, res, url) {
     const bad = () => send(res, 401, { ok: false, error: 'Die zweite Bestätigung hat nicht geklappt.' });
     if (!t) return bad();
     let d; try { d = JSON.parse(t.data); } catch (e) { return bad(); }
-    if (b.code !== undefined) {   /* Code aus der Authenticator-App oder Wiederherstellungscode */
+    if (b.sendmail) {   /* Code per E-Mail anfordern (bei Passkey/App als Alternative) */
+      const row0 = await kvGet(DBKEY), to = mailOn() && row0 ? await mailAddr(t.role, t.uid, row0.value) : ''; if (!to) return bad();
+      const m = await mfaMailSend(b.ticket, t.role, t.uid, to); if (m === 'limit') return send(res, 429, { ok: false, error: 'Zu viele Codes angefordert. Bitte später erneut versuchen.' });
+      return m === 'ok' ? send(res, 200, { ok: false, sent: true, mailTo: maskMail(to) }) : send(res, 503, { ok: false, error: 'Der Code konnte nicht per E-Mail gesendet werden.' });
+    }
+    if (b.code !== undefined) {   /* Code aus der Authenticator-App, Wiederherstellungscode oder E-Mail-Code */
       const uk = 'totp:' + t.role + ':' + t.uid, lk = lockLeft(uk); if (lk > 0) return send(res, 429, { ok: false, locked: true, error: lockMsg(lk) });
-      if (!(await mfaCodeOk(t.role === 'customer' ? 'customer' : 'admin', t.uid, b.code))) { hit(uk); const left = LOCK_MAX - failsOf(uk); return send(res, 401, { ok: false, left: Math.max(0, left), locked: left <= 0, error: leftMsg('Der Code ist nicht richtig.', left) }); }
+      const cs = String(b.code || '').replace(/\s/g, ''), mailOk = !!(d.mc && /^\d{6}$/.test(cs) && d.mc.exp > Date.now() && safeEq(d.mc.h, sha('nx-mc:' + b.ticket + ':' + cs)));
+      if (!mailOk && !(await mfaCodeOk(t.role === 'customer' ? 'customer' : 'admin', t.uid, b.code))) { hit(uk); const left = LOCK_MAX - failsOf(uk); return send(res, 401, { ok: false, left: Math.max(0, left), locked: left <= 0, error: leftMsg('Der Code ist nicht richtig.', left) }); }
       clearHits(uk); await mfaDrop(b.ticket); const row = await kvGet(DBKEY); if (!row) return send(res, 409, { empty: true });
       unhit('login:' + ip); return startSession(req, res, d.sess, decPh(b.ticket, d.ph), row.value);
     }
@@ -590,11 +646,12 @@ async function api(req, res, url) {
   if (p === '/api/me') {   /* eigenes Konto (Administrator oder Mitarbeiter): Name, Benutzername, Passwort */
     if (!isStaff(s)) return send(res, 403, { error: 'Nicht erlaubt' });
     const list = await getAdmins(), a = list.find(x => adminName(x) === String(s.uid).toLowerCase()); if (!a) return send(res, 404, { error: 'Unbekannt' });
-    if (req.method === 'GET') return send(res, 200, { user: a.user, name: a.name || '', role: s.role });
+    if (req.method === 'GET') return send(res, 200, { user: a.user, name: a.name || '', email: a.email || '', role: s.role });
     if (req.method === 'PUT') {
       const b = await readBody(req, 1e5), old = a.user;
       if (b.hash) { if (!b.oldHash || !verifyPw(a.pw, b.oldHash)) return send(res, 400, { error: 'Das bisherige Passwort ist falsch.' }); if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); a.pw = secure(b.hash); }
       if (b.name !== undefined) a.name = String(b.name).trim().slice(0, 80);
+      if (b.email !== undefined) { const e = String(b.email).trim(); if (e && !okMail(e)) return send(res, 400, { error: 'Bitte eine gültige E-Mail-Adresse eingeben.' }); a.email = e; }
       if (b.user !== undefined && String(b.user).trim() !== a.user) { const u = String(b.user).trim(); if (u.length < 3) return send(res, 400, { error: 'Benutzername: mindestens 3 Zeichen.' }); if (list.some(x => x !== a && adminName(x) === u.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); a.user = u; }
       await kvPut(ADMINS, list);
       if (a.user.toLowerCase() !== old.toLowerCase()) for (const t of ['passkeys', 'totp', 'mfa_recovery']) await pool.query("update " + t + " set uid=$1 where role='staff' and uid=$2", [a.user.toLowerCase(), old.toLowerCase()]);
@@ -607,9 +664,9 @@ async function api(req, res, url) {
   if (am) {
     if (s.role !== 'admin') return send(res, 403, { error: 'Nicht erlaubt' });
     const list = await getAdmins();
-    const pub = a => ({ user: a.user, name: a.name || '', role: a.role === 'employee' ? 'employee' : 'admin', perms: a.role === 'employee' ? cleanPerms(a.perms) : [], status: a.status === 'gesperrt' ? 'gesperrt' : 'aktiv', created: a.created });
+    const pub = a => ({ user: a.user, name: a.name || '', email: a.email || '', role: a.role === 'employee' ? 'employee' : 'admin', perms: a.role === 'employee' ? cleanPerms(a.perms) : [], status: a.status === 'gesperrt' ? 'gesperrt' : 'aktiv', created: a.created });
     if (req.method === 'GET' && !am[1]) return send(res, 200, { admins: list.map(pub), me: s.uid, areas: Object.keys(AREAS) });
-    if (req.method === 'POST' && !am[1]) { const b = await readBody(req, 1e5), user = String(b.user || '').trim(); if (user.length < 3 || !b.hash) return send(res, 400, { error: 'Benutzername oder Passwort fehlt.' }); if (list.some(a => adminName(a) === user.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); const emp = b.role === 'employee'; list.push({ user, name: String(b.name || '').trim().slice(0, 80), role: emp ? 'employee' : 'admin', perms: emp ? cleanPerms(b.perms) : [], status: 'aktiv', pw: secure(b.hash), created: Date.now() }); await kvPut(ADMINS, list); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && !am[1]) { const b = await readBody(req, 1e5), user = String(b.user || '').trim(); if (user.length < 3 || !b.hash) return send(res, 400, { error: 'Benutzername oder Passwort fehlt.' }); if (list.some(a => adminName(a) === user.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); if (!(await pwApproved(b.hash))) return send(res, 400, { error: PW_MSG }); const emp = b.role === 'employee'; const em = String(b.email || '').trim(); if (em && !okMail(em)) return send(res, 400, { error: 'Bitte eine gültige E-Mail-Adresse eingeben.' }); list.push({ user, name: String(b.name || '').trim().slice(0, 80), email: em, role: emp ? 'employee' : 'admin', perms: emp ? cleanPerms(b.perms) : [], status: 'aktiv', pw: secure(b.hash), created: Date.now() }); await kvPut(ADMINS, list); return send(res, 200, { ok: true }); }
     const isLastAdmin = u => { const a = list.find(x => adminName(x) === u); return a && a.role !== 'employee' && a.status !== 'gesperrt' && list.filter(x => x.role !== 'employee' && x.status !== 'gesperrt').length <= 1; };
     if (req.method === 'DELETE' && am[1]) { const u = decodeURIComponent(am[1]).toLowerCase(); if (u === String(s.uid).toLowerCase()) return send(res, 400, { error: 'Das eigene Konto kann nicht gelöscht werden.' }); if (isLastAdmin(u)) return send(res, 400, { error: 'Der letzte Administrator kann nicht gelöscht werden.' }); const n = list.filter(a => adminName(a) !== u); if (n.length === list.length) return send(res, 404, { error: 'Unbekannt' }); await kvPut(ADMINS, n); for (const t of ['passkeys', 'totp', 'mfa_recovery']) await pool.query("delete from " + t + " where role='staff' and uid=$1", [u]); for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2', [r, u]); return send(res, 200, { ok: true }); }
     if (req.method === 'PUT' && am[1]) {
@@ -618,6 +675,7 @@ async function api(req, res, url) {
       if (self && (wantRole !== 'admin' || b.status === 'gesperrt')) return send(res, 400, { error: 'Das eigene Konto kann nicht eingeschränkt oder gesperrt werden.' });
       if (isLastAdmin(u) && (wantRole !== 'admin' || b.status === 'gesperrt')) return send(res, 400, { error: 'Der letzte Administrator kann nicht eingeschränkt oder gesperrt werden.' });
       if (b.name !== undefined) a.name = String(b.name).trim().slice(0, 80);
+      if (b.email !== undefined) { const e = String(b.email).trim(); if (e && !okMail(e)) return send(res, 400, { error: 'Bitte eine gültige E-Mail-Adresse eingeben.' }); a.email = e; }
       let renamed = false;
       if (b.newUser !== undefined && String(b.newUser).trim() !== a.user) { const nu = String(b.newUser).trim(); if (nu.length < 3) return send(res, 400, { error: 'Benutzername: mindestens 3 Zeichen.' }); if (list.some(x => x !== a && adminName(x) === nu.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); a.user = nu; renamed = true; }
       a.role = wantRole; a.perms = wantRole === 'employee' ? cleanPerms(b.perms !== undefined ? b.perms : a.perms) : []; if (b.status) a.status = b.status === 'gesperrt' ? 'gesperrt' : 'aktiv';

@@ -61,14 +61,17 @@
         /* Code aus der Authenticator-App (oder Wiederherstellungscode) abfragen */
         BE.mfaCode = j => new Promise(resolve => {
             let done = false; const fin = v => { if (!done) { done = true; if (!v) BE.mfaFail = true; resolve(v); } };
-            const m = NX.modal('Anmeldung bestätigen', `<form novalidate><p class="mut">Gib den 6-stelligen Code aus deiner Authenticator-App ein. Ohne Handy kannst du einen Wiederherstellungscode nehmen.</p><div class="field"><label for="mfc">Code</label><input id="mfc" name="code" autocomplete="one-time-code" inputmode="text" maxlength="12" autocapitalize="characters"></div><p class="err" role="alert"></p><div class="acts"><button class="btn" type="submit">Bestätigen</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button></div></form>`, { onClose: () => fin(false) });
-            const f = NX.$('form', m.body), err = NX.$('.err', f); NX.$('[data-cancel]', f).onclick = () => m.close();
+            const m = NX.modal('Anmeldung bestätigen', `<form novalidate><p class="mut" data-hint></p><div class="field"><label for="mfc">Code</label><input id="mfc" name="code" autocomplete="one-time-code" inputmode="text" maxlength="12" autocapitalize="characters"></div><p class="err" role="alert"></p><div class="acts"><button class="btn" type="submit">Bestätigen</button>${(j.methods || []).includes('mail') ? '<button type="button" class="btn ghost" data-mail>Code per E-Mail senden</button>' : ''}<button type="button" class="btn ghost" data-cancel>Abbrechen</button></div></form>`, { onClose: () => fin(false) });
+            const f = NX.$('form', m.body), err = NX.$('.err', f), hint = NX.$('[data-hint]', f), mb = NX.$('[data-mail]', f); NX.$('[data-cancel]', f).onclick = () => m.close();
+            const app = (j.methods || []).includes('totp'), sentMsg = to => 'Wir haben dir einen 6-stelligen Code an ' + to + ' geschickt. Er gilt 10 Minuten (auch im Spam-Ordner nachsehen).';
+            hint.textContent = app ? 'Gib den 6-stelligen Code aus deiner Authenticator-App ein. Ohne Handy kannst du einen Wiederherstellungscode nehmen.' + (mb ? ' Oder lass dir einen Code per E-Mail schicken.' : '') : sentMsg(j.mailTo || 'deine E-Mail-Adresse');
+            if (mb) { if (!app) mb.textContent = 'Neuen Code senden'; mb.onclick = async () => { err.textContent = ''; try { const r = await post('/api/login2', { ticket: j.ticket, sendmail: true }), jj = await r.json().catch(() => ({})); if (jj.sent) hint.textContent = sentMsg(jj.mailTo || 'deine E-Mail-Adresse'); else err.textContent = jj.error || 'Der Code konnte nicht gesendet werden.'; } catch (x) { err.textContent = 'Keine Verbindung zum Server.'; } }; }
             f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; try { const r = await post('/api/login2', { ticket: j.ticket, code: f.code.value }); if (r.ok) { const ok = BE.take(await r.json()); fin(ok); m.close(); return; } const jj = await r.json().catch(() => ({})); err.textContent = jj.error || 'Der Code ist nicht richtig.'; if (r.status === 401 && /Ticket|abgelaufen/.test(err.textContent)) { } } catch (x) { err.textContent = 'Keine Verbindung zum Server.'; } };
         });
         BE.mfa = async j => {
             BE.mfaFail = false; const mt = j.methods || ['passkey'];
             if (mt.includes('passkey') && await BE.mfaKey(j)) return true;
-            if (mt.includes('totp')) return BE.mfaCode(j);
+            if (mt.includes('totp') || mt.includes('mail')) return BE.mfaCode(j);
             BE.mfaFail = true; return false;
         };
         BE.login = async (role, user, hash) => {

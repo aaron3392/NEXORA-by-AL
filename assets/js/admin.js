@@ -303,6 +303,7 @@
     <form novalidate>
       <div class="row">
         <div class="field"><label for="sn">Name</label><input id="sn" name="name" value="${esc(a ? a.name : '')}" autocomplete="off"></div>
+        <div class="field"><label for="se2">E-Mail-Adresse (für den Anmeldecode per E-Mail)</label><input id="se2" name="email" type="email" value="${esc(a && a.email || '')}" autocomplete="off"></div>
         <div class="field"><label for="su2">Benutzername <span class="req">*</span></label><input id="su2" name="user" value="${esc(a ? a.user : '')}" autocomplete="off"></div>
       </div>
       <div class="row">
@@ -327,7 +328,7 @@
             if ((isNew || pw) && !strongPw(pw)) return void (err.textContent = NX.PW_RULES);
             const perms = r === 'employee' ? [...f.querySelectorAll('[name=perm]:checked')].map(x => x.value) : [];
             if (r === 'employee' && !perms.length && !await NX.confirm('Es ist kein Bereich ausgewählt. Der Mitarbeiter sieht dann nur das Dashboard. Trotzdem speichern?', 'Speichern')) return;
-            const body = { name: f.name.value.trim(), role: r, perms, status: me ? 'aktiv' : f.status.value };
+            const body = { name: f.name.value.trim(), email: f.email.value.trim(), role: r, perms, status: me ? 'aktiv' : f.status.value };
             if (pw) body.hash = await NX.hashNew(pw);
             if (isNew) body.user = user; else if (user !== a.user) body.newUser = user;
             const res = await sapi(isNew ? 'POST' : 'PUT', isNew ? '/api/admins' : '/api/admins/' + encodeURIComponent(a.user), body);
@@ -512,6 +513,7 @@
       <p class="mut">${A.role === 'employee' ? 'Mitarbeiter' : 'Administrator'}</p>
       <div class="row"><div class="field"><label for="mn">Name</label><input id="mn" name="name" value="${esc(A.name || '')}" autocomplete="name"></div>
       <div class="field"><label for="mu">Benutzername</label><input id="mu" name="user" value="${esc(A.user || '')}" autocomplete="username"></div></div>
+      <div class="field"><label for="mem">E-Mail-Adresse (für den Anmeldecode per E-Mail)</label><input id="mem" name="email" type="email" autocomplete="email"></div>
       <h3>Passwort ändern</h3><p class="mut">Nur ausfüllen, wenn das Passwort geändert werden soll (mind. 12 Zeichen, Groß- und Kleinbuchstaben, Zahlen, Sonderzeichen).</p>
       <div class="field"><label for="mo">Bisheriges Passwort</label><div class="nx-password-wrap"><input id="mo" name="old" type="password" autocomplete="current-password"></div></div>
       <div class="row"><div class="field"><label for="m1">Neues Passwort</label><div class="nx-password-wrap"><input id="m1" name="n1" type="password" autocomplete="new-password"></div></div>
@@ -519,6 +521,7 @@
       <p class="err" role="alert"></p>
       <div class="acts"><button class="btn" type="submit">Speichern</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button><button type="button" class="btn ghost" data-logout style="margin-left:auto">Abmelden</button></div></form>`);
         const f = NX.$('form', m.body), err = NX.$('.err', f);
+        if (srv) sapi('GET', '/api/me').then(r => { if (r.ok && r.j.email) f.email.value = r.j.email; });
         { const mb = document.createElement('div'); mb.className = 'nx-mfa'; mb.style.marginTop = '1.2rem'; m.body.appendChild(mb); NX.mfaPanel(mb); }
         NX.$('[data-cancel]', f).onclick = () => m.close();
         NX.$('[data-logout]', f).onclick = () => { m.close(); const l = NX.$('#lo'); if (l) l.click(); };
@@ -535,7 +538,7 @@
                 if (!srv && oldHash !== A.hash) return void (err.textContent = 'Das bisherige Passwort ist falsch.');
             }
             if (srv) {
-                const r = await sapi('PUT', '/api/me', { name, user, hash, oldHash }); if (!r.ok) return void (err.textContent = r.j.error || 'Nicht möglich.');
+                const r = await sapi('PUT', '/api/me', { name, user, email: x.email.trim(), hash, oldHash }); if (!r.ok) return void (err.textContent = r.j.error || 'Nicht möglich.');
             }
             A.name = name; A.user = user; if (hash) A.hash = hash;
             try { NX.sess.set('admin', user); } catch (e) { }

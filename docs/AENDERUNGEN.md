@@ -525,3 +525,10 @@
 - Neue Passwort-Regel (Server und Browser): mindestens 12 Zeichen mit Groß- und Kleinbuchstaben, Zahl und Sonderzeichen. Bestehende Passwörter bleiben gültig, gelten aber beim nächsten Ändern die neue Regel.
 - Stärkeanzeige „schwach / mittel / stark“ unter jedem Feld für ein neues Passwort (Registrierung, Aktivierung, Passwort ändern, Benutzer anlegen, Ersteinrichtung): schwach = Regel nicht erfüllt (mit Liste, was fehlt), mittel = Regel erfüllt, stark = zusätzlich mindestens 16 Zeichen.
 - Lokal getestet: 16 neue Prüfungen (Regel, Zähler, Zurücksetzen, Sperre, unbekanntes Konto) und Browser (Anzeige, Meldungen).
+
+## Nachtrag 80 – E-Mail über Brevo: Mail-Code und Registrierungs-Bestätigung (31.12.2026)
+- Neue Einstellungen (nur als Umgebungsvariablen, nie im Code): `BREVO_API_KEY` (API-Schlüssel des kostenlosen Brevo-Tarifs) und `MAIL_FROM` (bei Brevo bestätigte Absenderadresse); optional `MAIL_FROM_NAME`. Fehlt eines davon, bleibt alles wie bisher (keine Mails, keine Bestätigung, kein Mail-Code).
+- Mail-Code: Ist Brevo eingerichtet, bekommt jedes Konto mit E-Mail-Adresse nach dem Passwort einen 6-stelligen Code (10 Minuten gültig, nur der Hash liegt im Anmelde-Ticket, höchstens 5 Codes pro Stunde und Konto). Bei Passkey/App ist „Code per E-Mail senden“ eine Alternative. Wer die Mail nicht zustellen kann (Brevo-Fehler), wird nicht angemeldet.
+- Kunden verwenden die E-Mail-Adresse ihres Kontos. Mitarbeiter und Admins haben jetzt ein Feld „E-Mail-Adresse“ (Benutzerverwaltung und Mein Profil); ohne Adresse gibt es für sie keinen Mail-Code.
+- Registrierung: Bei neuen Kunden geht eine Mail mit Bestätigungslink (48 Stunden gültig, einmalig) an die angegebene Adresse; bis zur Bestätigung ist die Anmeldung gesperrt, ein erneuter Anmeldeversuch sendet den Link nochmals (höchstens alle 10 Minuten). Bestehende Kunden sind nicht betroffen; wer einen Aktivierungscode vom Admin einlöst, gilt als bestätigt. Neue Tabelle `email_confirm` (Migration 011).
+- Lokal getestet: 22 Prüfungen mit einem Attrappen-Brevo (Bestätigung, Mail-Code richtig/falsch/abgelaufen/fremdes Ticket, Versandfehler, Mitarbeiter, neuer Code) und im Browser.
