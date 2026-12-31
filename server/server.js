@@ -112,8 +112,14 @@ async function syncHits() {
 }
 setInterval(() => { const n = Date.now(); hits.forEach((a, k) => { const f = a.filter(t => n - t < 36e5); f.length ? hits.set(k, f) : hits.delete(k); }); }, 6e5).unref();
 
+/* Sitzungen: in der Datenbank steht nur ein Hash des Tokens (aus der Tabelle allein lässt sich keine Sitzung übernehmen); der Passwort-Hash der Sitzung ist mit dem Token verschlüsselt (AES-256-GCM) */
+const tokId = t => crypto.createHash('sha256').update('nx-sid:' + t).digest('hex');
+const phKey = t => crypto.createHash('sha256').update('nx-ph:' + t).digest();
+function encPh(t, ph) { ph = String(ph || ''); if (!ph) return ''; const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', phKey(t), iv), ct = Buffer.concat([c.update(ph, 'utf8'), c.final()]); return 'e1$' + iv.toString('hex') + '$' + c.getAuthTag().toString('hex') + '$' + ct.toString('hex'); }
+function decPh(t, v) { try { const [k, iv, tag, ct] = String(v || '').split('$'); if (k !== 'e1') return ''; const d = crypto.createDecipheriv('aes-256-gcm', phKey(t), Buffer.from(iv, 'hex')); d.setAuthTag(Buffer.from(tag, 'hex')); return Buffer.concat([d.update(Buffer.from(ct, 'hex')), d.final()]).toString('utf8'); } catch (e) { return ''; } }
 async function session(req) {
-  const t = cookies(req).nx_sid; if (!t) return { role: 'none' };
+  const raw = cookies(req).nx_sid; if (!raw) return { role: 'none' };
+  const t = tokId(raw);
   const r = await pool.query('select role, uid, exp, ph from sessions where token=$1', [t]);
   const s = r.rows[0]; if (s && ((MODE === 'public' && (s.role === 'admin' || s.role === 'employee')) || (MODE === 'admin' && s.role !== 'admin' && s.role !== 'employee'))) return { role: 'none' };
   if (!s || Number(s.exp) < Date.now()) { if (s) pool.query('delete from sessions where token=$1', [t]).catch(() => { }); return { role: 'none' }; }
@@ -121,13 +127,13 @@ async function session(req) {
     const a = (await getAdmins()).find(x => adminName(x) === String(s.uid).toLowerCase());
     if (!a || a.status === 'gesperrt') return { role: 'none' };
     const role = a.role === 'employee' ? 'employee' : 'admin';
-    return { role, uid: a.user, name: a.name || '', token: t, ph: s.ph || '', perms: role === 'employee' ? cleanPerms(a.perms) : null };
+    return { role, uid: a.user, name: a.name || '', token: t, raw, ph: decPh(raw, s.ph), perms: role === 'employee' ? cleanPerms(a.perms) : null };
   }
   if (s.role === 'customer') {   /* Konto muss existieren und aktiv sein (Sperre/Löschung beendet die Sitzung sofort) */
     const row = await kvGet(DBKEY), c = row && (row.value.customers || []).find(x => x.id === s.uid);
     if (!c || c.status === 'gesperrt' || c.status === 'inaktiv' || c.status === 'geloescht' || c.role === 'Mitarbeiter') { pool.query('delete from sessions where token=$1', [t]).catch(() => { }); return { role: 'none' }; }
   }
-  return { role: s.role, uid: s.uid, token: t, ph: s.ph || '' };
+  return { role: s.role, uid: s.uid, token: t, raw, ph: decPh(raw, s.ph) };
 }
 const cookieStr = (req, v, ms) => 'nx_sid=' + v + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + Math.floor(ms / 1000) + (/https/.test(req.headers['x-forwarded-proto'] || '') ? '; Secure' : '');
 
@@ -156,7 +162,7 @@ function customerView(db, id) {
   v.offers = (v.offers || []).filter(o => o.status !== 'Entwurf');   /* Entwürfe sieht der Kunde nie (auch nicht über die Schnittstelle) */
   v.invoices = (v.invoices || []).filter(i => !i.draft).map(i => { const o = Object.assign({}, i); delete o.bankHints; return o; });
   const vis = new Set(v.invoices.map(i => i.id)); v.reminders = (v.reminders || []).filter(r => vis.has(r.invoiceId));
-  v.inquiries = (db.inquiries || []).filter(i => mine(i) || (v.customers[0] && String(i.email || '').toLowerCase() === String(v.customers[0].email || '').toLowerCase()));
+  v.inquiries = (db.inquiries || []).filter(mine);   /* nur Anfragen mit dieser Kundennummer – die E-Mail-Adresse eines neuen Kontos ist nicht bestätigt */
   if (isObj(db.chat)) v.chat = db.chat[id] ? { [id]: db.chat[id] } : {};
   return v;
 }
@@ -261,7 +267,7 @@ function mergeAdmin(S, C, base) {
 
 async function startSession(req, res, sess, ph, db) {
   const tok = crypto.randomBytes(32).toString('hex'); await pool.query('delete from sessions where exp < $1', [Date.now()]);
-  await pool.query('insert into sessions(token, role, uid, exp, ph) values($1,$2,$3,$4,$5)', [tok, sess.role, sess.uid, Date.now() + SESSION_MS, ph]);
+  await pool.query('insert into sessions(token, role, uid, exp, ph) values($1,$2,$3,$4,$5)', [tokId(tok), sess.role, sess.uid, Date.now() + SESSION_MS, encPh(tok, ph)]);
   const row = await kvGet(DBKEY), v = await viewFor(Object.assign({ ph }, sess), db);
   return send(res, 200, { ok: true, role: sess.role, rev: Number(row.rev), db: v, kv: await kvFor(sess) }, { 'Set-Cookie': cookieStr(req, tok, SESSION_MS) });
 }
@@ -325,6 +331,8 @@ async function api(req, res, url) {
   if (!pool) return send(res, 503, { error: 'Datenbank startet noch' });
   if (MODE === 'public' && /^\/api\/(admins|backups|automation|setup|monitor|service)(\/|$)/.test(p)) return send(res, 404, { error: 'Unbekannt' });
   if (MODE === 'public' && /^\/api\/kv\/nx_accounting_v1|^\/api\/kv\/nexora_cal_reminders/.test(p)) return send(res, 404, { error: 'Unbekannt' });
+  /* Schreibende Anfragen von anderen Webseiten (auch Schwesterseiten unter derselben Hauptdomain) werden abgelehnt; Browser melden das in Sec-Fetch-Site */
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') { const sf = String(req.headers['sec-fetch-site'] || ''); if (sf === 'cross-site' || sf === 'same-site') return send(res, 403, { error: 'Anfrage von fremder Seite nicht erlaubt.' }); }
   const ip = ipOf(req), s = await session(req);
   if (p === '/api/service' || p.startsWith('/api/service/')) { try { return await customerinfo.handle(req, res, url, s); } catch (e) { console.error('Kundenübersicht:', e.message); return send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: 'Fehler' }); } }
   if (p.startsWith('/api/kb/')) { try { return await kb.handle(req, res, url, s); } catch (e) { console.error('Wissen:', e.message); return send(res, e.code === 413 || e.code === 400 ? e.code : 500, { error: 'Fehler' }); } }
@@ -355,7 +363,7 @@ async function api(req, res, url) {
       (cand.customers || []).forEach(c => { const sc = (S.customers || []).find(x => x.id === c.id); if (sc) { if (sc.pwHash) c.pwHash = sc.pwHash; if (!wk.has('customers')) Object.assign(c, sc); } else if (c.pwHash && !isSecured(c.pwHash)) c.pwHash = secure(c.pwHash); });
       out = Number(b.base) === Number(row.rev) ? cand : mergeAdmin(S, cand, Number(b.base) || 0); delete out.auth;
     }
-    else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); const was = (S.customers || []).find(c => c.id === s.uid); if (me && was && me.pwHash !== was.pwHash) { await pool.query('update sessions set ph=$1 where token=$2', [cc.pwHash, s.token]); await pool.query('delete from sessions where role=$1 and uid=$2 and token<>$3', ['customer', s.uid, s.token]); } }
+    else if (s.role === 'customer') { out = stampNew(S, mergeCustomer(S, C, s.uid, s.ph), Number(row.rev) + 1); const me = (out.customers || []).find(c => c.id === s.uid), cc = (C.customers || []).find(c => c.id === s.uid); const was = (S.customers || []).find(c => c.id === s.uid); if (me && was && me.pwHash !== was.pwHash) { await pool.query('update sessions set ph=$1 where token=$2', [encPh(s.raw, cc.pwHash), s.token]); await pool.query('delete from sessions where role=$1 and uid=$2 and token<>$3', ['customer', s.uid, s.token]); } }
     else out = stampNew(S, mergePublic(S, C, ip), Number(row.rev) + 1);
     return send(res, 200, { ok: true, rev: await kvPut(DBKEY, out) });
   }); }
@@ -420,7 +428,7 @@ async function api(req, res, url) {
       if (b.user !== undefined && String(b.user).trim() !== a.user) { const u = String(b.user).trim(); if (u.length < 3) return send(res, 400, { error: 'Benutzername: mindestens 3 Zeichen.' }); if (list.some(x => x !== a && adminName(x) === u.toLowerCase())) return send(res, 409, { error: 'Diesen Benutzernamen gibt es schon.' }); a.user = u; }
       await kvPut(ADMINS, list);
       for (const r of ['admin', 'employee']) await pool.query('delete from sessions where role=$1 and lower(uid)=$2 and token<>$3', [r, old.toLowerCase(), s.token || '']);   /* andere Geräte müssen sich neu anmelden */
-      await pool.query('update sessions set uid=$1, ph=$2 where token=$3', [a.user, b.hash || s.ph || '', s.token || '']);
+      await pool.query('update sessions set uid=$1, ph=$2 where token=$3', [a.user, encPh(s.raw, b.hash || s.ph || ''), s.token || '']);
       return send(res, 200, { ok: true, user: a.user, name: a.name || '' });
     }
   }
