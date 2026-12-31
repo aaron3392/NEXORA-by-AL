@@ -510,3 +510,12 @@
 - Zurücksetzen (`POST /api/mfa/reset`, nur Administratoren), falls jemand sein Gerät verliert: Knopf „Passkeys zurücksetzen“ im Kunden- und im Mitarbeiter-/Admin-Dialog. Beim Umbenennen eines Kontos wandern die Passkeys mit, beim Löschen werden sie entfernt.
 - Noch freiwillig. Die Pflicht für alle kommt erst, wenn auch Mail-Code und Authenticator-App fertig sind.
 - Lokal getestet: 26 Server-Prüfungen (falscher Origin/Challenge/Signatur, fehlende Verifizierung, Wiederverwendung, Zähler, Ablauf, Versuchsgrenze, fremde Konten, Reset) und Browser mit virtuellem Authenticator für Admin und Kundenportal (einrichten, Anmeldung mit Passkey, Reset).
+
+## Nachtrag 78 – Zwei-Faktor, Schritt 2: Authenticator-App und Wiederherstellungscodes
+- Neue Migration `010_authenticator.sql`: Tabellen `totp` (Schlüssel je Konto) und `mfa_recovery` (Wiederherstellungscodes, nur als Hash).
+- Authenticator-App (TOTP nach RFC 6238: SHA-1, 6 Stellen, 30 Sekunden, ±1 Zeitfenster; ein Code gilt nur einmal): Einrichtung unter Mein Profil (Admin/Mitarbeiter) bzw. Kundenportal → Mein Profil mit QR-Code und Schlüssel zum Abtippen. Erst nach Eingabe eines richtigen Codes aktiv. Danach 10 Wiederherstellungscodes (werden einmal angezeigt, jeder gilt einmal); neue Codes und Entfernen der App jeweils mit Passwort.
+- Anmeldung: Hat das Konto Passkey und/oder App, kommt nach dem Passwort die Passkey-Abfrage; wer sie abbricht (oder keinen Passkey hat), gibt den App-Code oder einen Wiederherstellungscode ein. Je Konto höchstens 10 falsche Codes in 15 Minuten, je Bestätigung höchstens 5 Versuche.
+- Der App-Schlüssel liegt verschlüsselt (AES-256-GCM) in der Datenbank. Mit der optionalen Einstellung `NX_MFA_KEY` (beliebiger langer Text) hängt die Verschlüsselung zusätzlich an einem Schlüssel außerhalb der Datenbank.
+- QR-Code: `assets/js/qr.js` enthält „QRCode for JavaScript“ von Kazuhiko Arase (MIT-Lizenz, Hinweis in der Datei); wird nur beim Einrichten geladen und läuft im Browser.
+- „Passkeys zurücksetzen“ (Admin) entfernt jetzt auch App und Wiederherstellungscodes; beim Umbenennen oder Löschen eines Kontos wandern bzw. verschwinden sie mit.
+- Lokal getestet: 26 Server-Prüfungen für die App (falscher/alter/doppelt genutzter Code, Wiederherstellungscode einmalig, Ticket- und Konto-Sperre, Reset) plus die 26 Passkey-Prüfungen, Browser (Einrichten mit QR, Anmeldung mit App-Code und mit Wiederherstellungscode, Abbruch). Der QR-Code wurde mit einem Scanner-Programm gegengelesen.

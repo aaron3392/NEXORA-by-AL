@@ -2,6 +2,7 @@
 (function () {
     'use strict';
     const NX = window.NX = {};
+    const NXBASE = (document.currentScript && document.currentScript.src || '').replace(/core\.js.*$/, '');
     const KEY = 'nx_db_v1', mem = {};
     const ls = NX.ls = { get(k) { try {
             return localStorage.getItem(k);
@@ -49,13 +50,26 @@
         const post = (url, body, sync) => { if (sync) { const x = new XMLHttpRequest(); x.open('POST', url, false); x.setRequestHeader('Content-Type', 'application/json'); try { x.send(JSON.stringify(body || {})); } catch (e) { } return x; } return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(body || {}) }); };
         /* Serverseitige Anmeldung: bei Erfolg wird die Datenansicht dieser Rolle in NX.db geladen (gleiches Objekt, bleibt für Seitenlogik gültig). */
         /* Passkey-Abfrage (zweiter Schritt der Anmeldung), wenn das Konto einen Passkey hat */
-        BE.mfa = async j => {
+        BE.mfaKey = async j => {
             try {
-                if (!window.PublicKeyCredential || !navigator.credentials) throw new Error('kein Passkey');
+                if (!window.PublicKeyCredential || !navigator.credentials) return false;
                 const o = j.options, cred = await navigator.credentials.get({ publicKey: { challenge: NX.b64u.dec(o.challenge), rpId: o.rpId, allowCredentials: (o.allowCredentials || []).map(c => ({ type: 'public-key', id: NX.b64u.dec(c.id) })), userVerification: 'required', timeout: o.timeout } });
                 const rs = cred.response, r = await post('/api/login2', { ticket: j.ticket, id: NX.b64u.enc(cred.rawId), clientDataJSON: NX.b64u.enc(rs.clientDataJSON), authenticatorData: NX.b64u.enc(rs.authenticatorData), signature: NX.b64u.enc(rs.signature) });
-                if (!r.ok) throw new Error('abgelehnt'); return BE.take(await r.json());
-            } catch (e) { BE.mfaFail = true; return false; }
+                return r.ok ? BE.take(await r.json()) : false;
+            } catch (e) { return false; }
+        };
+        /* Code aus der Authenticator-App (oder Wiederherstellungscode) abfragen */
+        BE.mfaCode = j => new Promise(resolve => {
+            let done = false; const fin = v => { if (!done) { done = true; if (!v) BE.mfaFail = true; resolve(v); } };
+            const m = NX.modal('Anmeldung bestätigen', `<form novalidate><p class="mut">Gib den 6-stelligen Code aus deiner Authenticator-App ein. Ohne Handy kannst du einen Wiederherstellungscode nehmen.</p><div class="field"><label for="mfc">Code</label><input id="mfc" name="code" autocomplete="one-time-code" inputmode="text" maxlength="12" autocapitalize="characters"></div><p class="err" role="alert"></p><div class="acts"><button class="btn" type="submit">Bestätigen</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button></div></form>`, { onClose: () => fin(false) });
+            const f = NX.$('form', m.body), err = NX.$('.err', f); NX.$('[data-cancel]', f).onclick = () => m.close();
+            f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; try { const r = await post('/api/login2', { ticket: j.ticket, code: f.code.value }); if (r.ok) { const ok = BE.take(await r.json()); fin(ok); m.close(); return; } const jj = await r.json().catch(() => ({})); err.textContent = jj.error || 'Der Code ist nicht richtig.'; if (r.status === 401 && /Ticket|abgelaufen/.test(err.textContent)) { } } catch (x) { err.textContent = 'Keine Verbindung zum Server.'; } };
+        });
+        BE.mfa = async j => {
+            BE.mfaFail = false; const mt = j.methods || ['passkey'];
+            if (mt.includes('passkey') && await BE.mfaKey(j)) return true;
+            if (mt.includes('totp')) return BE.mfaCode(j);
+            BE.mfaFail = true; return false;
         };
         BE.login = async (role, user, hash) => {
             BE.mfaFail = false;
@@ -64,7 +78,7 @@
             } catch (e) { return false; }
         };
         BE.activate = async (email, code, hash) => {
-            try { const r = await post('/api/activate', { email, code, hash }); const j = await r.json().catch(() => ({})); if (!r.ok) return { ok: false, error: j.error || 'Aktivierung nicht möglich.' }; if (j.mfa) { BE.mfaFail = false; const ok = await BE.mfa(j); return ok ? { ok: true } : { ok: false, error: 'Die Passkey-Bestätigung hat nicht geklappt.' }; } return { ok: BE.take(j) }; } catch (e) { return { ok: false, error: 'Keine Verbindung zum Server.' }; }
+            try { const r = await post('/api/activate', { email, code, hash }); const j = await r.json().catch(() => ({})); if (!r.ok) return { ok: false, error: j.error || 'Aktivierung nicht möglich.' }; if (j.mfa) { BE.mfaFail = false; const ok = await BE.mfa(j); return ok ? { ok: true } : { ok: false, error: 'Die zweite Bestätigung hat nicht geklappt.' }; } return { ok: BE.take(j) }; } catch (e) { return { ok: false, error: 'Keine Verbindung zum Server.' }; }
         };
         BE.take = j => {
             try {
@@ -94,7 +108,7 @@
             const pr = await BE.probe(email);
             if (pr && pr.reset) { NX.resetProbe = { email: email.toLowerCase(), id: pr.id }; if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true })); return; }   /* Passwort mit Aktivierungscode festlegen (Portal-Skript) */
             const ok = await BE.login('customer', email, await NX.hash(pw));
-            if (!ok) { const er = f.querySelector('#lerr'); if (er) er.textContent = BE.mfaFail ? 'Die Passkey-Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'E-Mail-Adresse oder Passwort ist falsch.'; return; }
+            if (!ok) { const er = f.querySelector('#lerr'); if (er) er.textContent = BE.mfaFail ? 'Die zweite Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'E-Mail-Adresse oder Passwort ist falsch.'; return; }
             if (typeof f.onsubmit === 'function') f.onsubmit(new Event('submit', { cancelable: true }));
         }, true);
         /* Zurück im Tab: neue Daten vom Server übernehmen (nur wenn gerade nichts bearbeitet wird) */
@@ -213,6 +227,7 @@
     /* Passkeys verwalten (Fingerabdruck / Face ID): Anzeige, Hinzufügen, Entfernen – für Kunden, Mitarbeiter und Administratoren */
     NX.mfaPanel = function (box) {
         if (!(NX.backend && NX.backend.on)) return;
+        const tbox = document.createElement('div'); tbox.className = 'nx-totp'; tbox.style.marginTop = '1.2rem'; setTimeout(() => { box.appendChild(tbox); NX.totpPanel(tbox); }, 0);
         const api = (m, url, body) => fetch(url, { method: m, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(r => r.json().catch(() => ({})).then(j => ({ ok: r.ok, j })), () => ({ ok: false, j: { error: 'Server nicht erreichbar.' } }));
         const id = 'mf' + Math.random().toString(36).slice(2, 7), can = !!(window.PublicKeyCredential && navigator.credentials);
         box.innerHTML = `<h3>Passkey (Fingerabdruck / Face ID)</h3><p class="mut">Mit einem Passkey bestätigst du jede Anmeldung zusätzlich mit Fingerabdruck, Gesichtserkennung oder der Bildschirmsperre deines Geräts.</p><ul class="mut" data-l></ul>${can ? `<div class="field"><label for="${id}p">Dein Passwort (zur Bestätigung)</label><div class="nx-password-wrap"><input id="${id}p" type="password" autocomplete="current-password"></div></div><div class="field"><label for="${id}n">Name des Geräts</label><input id="${id}n" value="Mein Gerät" maxlength="40"></div><button type="button" class="btn" data-add>Passkey hinzufügen</button>` : '<p class="mut">Dieser Browser unterstützt keine Passkeys.</p>'}<p class="err" role="alert" data-e></p>`;
@@ -232,6 +247,29 @@
                 if (!a.ok) { E.textContent = a.j.error || 'Nicht möglich.'; return; } P.value = ''; NX.toast('Passkey eingerichtet.'); load();
             } catch (e) { E.textContent = 'Der Passkey wurde nicht eingerichtet (abgebrochen oder nicht möglich).'; }
         });
+        load();
+    };
+    /* Authenticator-App (Google Authenticator, Microsoft Authenticator, Authy …) einrichten und entfernen */
+    NX.totpPanel = function (box) {
+        const api = (m, url, body) => fetch(url, { method: m, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(r => r.json().catch(() => ({})).then(j => ({ ok: r.ok, j })), () => ({ ok: false, j: { error: 'Server nicht erreichbar.' } }));
+        const id = 'tp' + Math.random().toString(36).slice(2, 7);
+        const loadQr = () => window.NXQR ? Promise.resolve() : new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = NXBASE + 'qr.js'; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+        const show = (html) => { box.innerHTML = `<h3>Authenticator-App</h3>${html}`; };
+        const codesView = codes => { show(`<p><b>Deine Wiederherstellungscodes</b> – bitte jetzt sicher aufbewahren (zum Beispiel ausdrucken). Jeder Code gilt einmal und ersetzt die App, wenn du dein Handy nicht hast. Sie werden nicht noch einmal angezeigt.</p><pre style="font-size:1.05em;line-height:1.6;user-select:all">${codes.map(NX.esc).join('\n')}</pre><button type="button" class="btn" data-done>Ich habe sie gespeichert</button>`); box.querySelector('[data-done]').onclick = load; };
+        async function load() {
+            const r = await api('GET', '/api/mfa'), on = !!r.j.totp;
+            show(on ? `<p class="mut">Die Authenticator-App ist eingerichtet. Wiederherstellungscodes übrig: ${Number(r.j.recovery || 0)}.</p><div class="field"><label for="${id}p">Dein Passwort (zur Bestätigung)</label><div class="nx-password-wrap"><input id="${id}p" type="password" autocomplete="current-password"></div></div><div class="acts"><button type="button" class="btn ghost" data-new>Neue Wiederherstellungscodes</button><button type="button" class="btn ghost" data-off>App entfernen</button></div><p class="err" role="alert" data-e></p>` : `<p class="mut">Du kannst zusätzlich eine Authenticator-App nutzen. Sie zeigt alle 30 Sekunden einen neuen Code.</p><div class="field"><label for="${id}p">Dein Passwort (zur Bestätigung)</label><div class="nx-password-wrap"><input id="${id}p" type="password" autocomplete="current-password"></div></div><button type="button" class="btn" data-start>Authenticator-App einrichten</button><p class="err" role="alert" data-e></p>`);
+            const E = box.querySelector('[data-e]'), P = box.querySelector('#' + id + 'p');
+            const pw = async () => { if (!P || !P.value) { E.textContent = 'Bitte dein Passwort eingeben.'; return null; } return NX.hash(P.value); };
+            const st = box.querySelector('[data-start]'), nw = box.querySelector('[data-new]'), off = box.querySelector('[data-off]');
+            if (st) st.onclick = async () => { E.textContent = ''; const hash = await pw(); if (!hash) return; const r2 = await api('POST', '/api/mfa/totp/start', { hash }); if (!r2.ok) { E.textContent = r2.j.error || 'Nicht möglich.'; return; }
+                let qr = ''; try { await loadQr(); qr = window.NXQR(r2.j.uri); } catch (e) { }
+                show(`<ol><li>Öffne deine Authenticator-App und füge ein neues Konto hinzu.</li><li>Scanne diesen QR-Code${qr ? '' : ' (nicht verfügbar – nimm den Schlüssel)'} oder gib den Schlüssel von Hand ein.</li><li>Tippe den angezeigten 6-stelligen Code unten ein.</li></ol><div>${qr}</div><p class="mut">Schlüssel: <b style="user-select:all;word-break:break-all">${NX.esc(r2.j.secret)}</b></p><div class="field"><label for="${id}c">Code aus der App</label><input id="${id}c" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div><div class="acts"><button type="button" class="btn" data-ok>Bestätigen</button><button type="button" class="btn ghost" data-cancel>Abbrechen</button></div><p class="err" role="alert" data-e></p>`);
+                const E2 = box.querySelector('[data-e]'); box.querySelector('[data-cancel]').onclick = async () => { await api('POST', '/api/mfa/totp/remove', { hash }); load(); };
+                box.querySelector('[data-ok]').onclick = async () => { E2.textContent = ''; const r3 = await api('POST', '/api/mfa/totp/confirm', { hash, code: box.querySelector('#' + id + 'c').value }); if (!r3.ok) { E2.textContent = r3.j.error || 'Nicht möglich.'; return; } NX.toast('Authenticator-App eingerichtet.'); codesView(r3.j.recovery || []); }; };
+            if (nw) nw.onclick = async () => { E.textContent = ''; const hash = await pw(); if (!hash) return; const r2 = await api('POST', '/api/mfa/recovery/new', { hash }); if (!r2.ok) { E.textContent = r2.j.error || 'Nicht möglich.'; return; } codesView(r2.j.recovery || []); };
+            if (off) off.onclick = async () => { E.textContent = ''; const hash = await pw(); if (!hash) return; const r2 = await api('POST', '/api/mfa/totp/remove', { hash }); if (!r2.ok) { E.textContent = r2.j.error || 'Nicht möglich.'; return; } NX.toast('Authenticator-App entfernt.'); load(); };
+        }
         load();
     };
     NX.hashNew = async (pw) => { const h = await NX.hash(pw); if (NX.backend && NX.backend.on) { try { const r = await fetch('/api/pwapprove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ pw }) }); if (!r.ok) { const j = await r.json().catch(() => ({})); if (NX.toast) NX.toast(j.error || 'Das Passwort erfüllt die Regeln nicht.'); } } catch (e) { } } return h; };
@@ -540,7 +578,7 @@
             head(false);
             root.innerHTML = `<div class="center"><form class="card login" id="lf" novalidate><h2>${o.title}</h2><div class="field"><label for="lu">Benutzername</label><input id="lu" name="u" autocomplete="username"></div><div class="field"><label for="lp">Passwort</label><div class="nx-password-wrap"><input id="lp" name="p" type="password" autocomplete="current-password"></div></div><p class="err" id="le" role="alert"></p><button class="btn" type="submit">Anmelden</button></form></div>`;
             const f = NX.$('#lf');
-            f.onsubmit = async (e) => { e.preventDefault(); const u = f.u.value.trim(), h = await NX.hash(f.p.value); if (BE.on && !(await BE.login('admin', u, h))) { NX.$('#le').textContent = BE.mfaFail ? 'Die Passkey-Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'Benutzername oder Passwort ist falsch.'; return; } if (NX.db.auth && u === NX.db.auth.user && h === NX.db.auth.hash) {
+            f.onsubmit = async (e) => { e.preventDefault(); const u = f.u.value.trim(), h = await NX.hash(f.p.value); if (BE.on && !(await BE.login('admin', u, h))) { NX.$('#le').textContent = BE.mfaFail ? 'Die zweite Bestätigung hat nicht geklappt. Bitte erneut versuchen.' : 'Benutzername oder Passwort ist falsch.'; return; } if (NX.db.auth && u === NX.db.auth.user && h === NX.db.auth.hash) {
                 NX.sess.set(o.role, u);
                 app();
             }
